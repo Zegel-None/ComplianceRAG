@@ -1,4 +1,4 @@
-# 第 0 步全局只读代码契约包（Part B）：通用 Agent MCP 工具桩、本地工作台 FastAPI 路由总桩与 Mock 服务（v2.0 极简版）
+# 第 0 步全局只读代码契约包（Part B）：通用 Agent MCP 工具桩、本地工作台 FastAPI 路由总桩与 Mock 服务（v2.1 极简版）
 
 > **落盘目标目录**：`D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini\RAG-8\contracts\api\`
 > 彻底去除原 `/plugins/dsh-compliance/api` 宿主私有前缀与冗余接口，统一为标准本地路由 `/api/v1/*`（供本地 Web 工作台 4 大面板使用）与 6 个通用 MCP Tool 契约（供任意 Harness / Agent 挂载，物理无 `kb_store` 写入接口）。
@@ -261,7 +261,7 @@ from contracts.api.routes_stub import (
     ReaderLookupResponse,
     build_workbench_router,
 )
-from contracts.py.enums import BackupExportScope, DocRole, ValidityStatus
+from contracts.py.enums import BackupExportScope, DocRole, GenreAdapterId, ValidityStatus
 from contracts.py.models import (
     BatchIngestRequest,
     EvidenceClauseHit,
@@ -301,12 +301,14 @@ class MockWorkbenchGateway:
                 "doc_id": "doc-gb50016",
                 "doc_title": "建筑设计防火规范 GB 50016-2014(2018年版)",
                 "doc_role": "EXTERNAL_NORM",
+                "genre_adapter": "NAT_STANDARD",
                 "enterprise_id": None,
             },
             "doc-corp-hotwork": {
                 "doc_id": "doc-corp-hotwork",
                 "doc_title": "《A公司动火安全管理规定》",
                 "doc_role": "CORP_ACTIVE_RULE",
+                "genre_adapter": "GENERIC_FALLBACK",
                 "enterprise_id": "ent-a",
             },
         }
@@ -319,6 +321,7 @@ class MockWorkbenchGateway:
                 doc_title="建筑设计防火规范 GB 50016-2014(2018年版)",
                 std_code="GB 50016-2014",
                 doc_role=DocRole.EXTERNAL_NORM,
+                genre_adapter=GenreAdapterId.NAT_STANDARD,
                 validity_status=ValidityStatus.ACTIVE,
                 display_text="3.4.1 甲类厂房与重要公共建筑的防火间距不应小于 50m，与明火或散发火花地点的防火间距不应小于 30m。",
                 explanation_text="【条文说明】本条规定了甲类厂房的防火间距底线。",

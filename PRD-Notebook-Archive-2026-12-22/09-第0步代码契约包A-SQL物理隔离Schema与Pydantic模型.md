@@ -1,4 +1,4 @@
-# 第 0 步全局只读代码契约包（Part A）：双库物理隔离 SQL Schema 与 Python Pydantic / Protocol 契约（v2.0 极简版）
+# 第 0 步全局只读代码契约包（Part A）：双库物理隔离 SQL Schema 与 Python Pydantic / Protocol 契约（v2.1 双层落库框架版）
 
 > **落盘目标目录**：`D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini\RAG-8\contracts\`
 > 已彻底剔除原三库方案中的 `public_base`、`builtin_sds_catalog`、`cross_domain_triggers`、`mandatory_duty_slots`、硬编码建厂年份过滤及 `Delta Pack` 冗余表，收敛为 **`schema_kb.sql`（单一本地永久库）+ `schema_ephemeral.sql`（带 TTL 临时审稿沙盒）** 与极简跨轨类型契约。
@@ -51,6 +51,10 @@ CREATE TABLE IF NOT EXISTS kb_docs (
                             'HISTORICAL_ARCHIVE'    -- 历史存档施工方案/事故报告 (默认静默不卡新方案)
                         )),
     enterprise_id       TEXT REFERENCES enterprises(enterprise_id) ON DELETE CASCADE,
+    genre_adapter       TEXT NOT NULL DEFAULT 'GENERIC_FALLBACK' CHECK (genre_adapter IN (
+                            'NAT_STANDARD', 'STATUTE_LAW', 'SDS_16SEC', 'GENERIC_FALLBACK'
+                        )),                         -- 一期锁定国标/法规/SDS三大机械适配器 + 通用保底通道
+    doc_subject_meta_json TEXT NOT NULL DEFAULT '{}', -- 机械抽取的全局主语锚点 (如SDS品名/CAS号、标准适用范围)
     authority_tier      TEXT NOT NULL DEFAULT 'TECH_RECOMMENDED' CHECK (authority_tier IN (
                             'STATUTE_MANDATORY', 'CORP_BINDING', 'TECH_RECOMMENDED', 'PRACTICE_REFERENCE'
                         )),
@@ -89,7 +93,7 @@ CREATE TABLE IF NOT EXISTS ocr_review_queue (
 
 CREATE INDEX IF NOT EXISTS idx_kb_ocr_review_status ON ocr_review_queue (review_status, severity_score DESC);
 
--- 5. 统一条款块主表 (条款级双态有效期 + 图文同出锚点；稠密向量存本地 LanceDB 以 clause_uri 对齐)
+-- 5A. 上层：完整语义卡片主表 (Canonical Card Layer — 供人类阅读、热修、有效期维护与交付 Agent，双哈希物理分离)
 CREATE TABLE IF NOT EXISTS canonical_blocks (
     clause_uri          TEXT PRIMARY KEY,
     doc_id              TEXT NOT NULL REFERENCES kb_docs(doc_id) ON DELETE CASCADE,
@@ -101,18 +105,32 @@ CREATE TABLE IF NOT EXISTS canonical_blocks (
     replaced_by_uri     TEXT,                       -- 指向修改单或替代新条款 URI
     status_note         TEXT NOT NULL DEFAULT '',   -- 例: '已被第1号修改单修订' 或 '已被新规范XX替代'
     is_mandatory_bold   INTEGER NOT NULL DEFAULT 0 CHECK (is_mandatory_bold IN (0, 1)),
-    search_text         TEXT NOT NULL,
-    display_text        TEXT NOT NULL,
+    display_text        TEXT NOT NULL,              -- 上下文完整自洽的原文字面卡片 (零 LLM 改写)
     explanation_text    TEXT NOT NULL DEFAULT '',   -- 同进同出的《条文说明》
+    cross_refs_json     TEXT NOT NULL DEFAULT '[]', -- 机械提取的显式跨条关联 URI (如法规义务条<->罚则条)
     figure_assets_json  TEXT NOT NULL DEFAULT '[]', -- 关联工程附图 [{figure_id, caption, page_no, bbox}]
+    content_hash        TEXT NOT NULL DEFAULT '',   -- 正文内容指纹 (变更时才重算下属探针与向量)
+    meta_hash           TEXT NOT NULL DEFAULT '',   -- 状态与标签指纹 (仅状态变更时零向量重算开销)
     page_no             INTEGER NOT NULL DEFAULT 1,
     bbox_json           TEXT NOT NULL DEFAULT '[]'
 );
 
 CREATE INDEX IF NOT EXISTS idx_kb_blocks_doc ON canonical_blocks (doc_id, validity_status);
 
-CREATE VIRTUAL TABLE IF NOT EXISTS fts_blocks USING fts5(
-    clause_uri UNINDEXED, chapter_crumb, search_text, tokenize='unicode61'
+-- 5B. 下层：细粒度机械检索探针表 (Search Probe Layer — 压印全局主语/CAS/表头锚点，专供 FTS5 与单一 LanceDB 向量召回后归并母卡片)
+CREATE TABLE IF NOT EXISTS search_probes (
+    probe_id            TEXT PRIMARY KEY,
+    clause_uri          TEXT NOT NULL REFERENCES canonical_blocks(clause_uri) ON DELETE CASCADE,
+    doc_id              TEXT NOT NULL REFERENCES kb_docs(doc_id) ON DELETE CASCADE,
+    probe_kind          TEXT NOT NULL DEFAULT 'PRIMARY', -- 例: 'PRIMARY', 'TABLE_ROW', 'LAW_SUBCLAUSE', 'SDS_SECTION_PROP'
+    probe_text          TEXT NOT NULL,                   -- 机械压印主语与面包屑后的检索探针文本
+    content_hash        TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_kb_probes_card ON search_probes (clause_uri);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS fts_probes USING fts5(
+    probe_id UNINDEXED, clause_uri UNINDEXED, probe_text, tokenize='unicode61'
 );
 
 -- 6. 原地双模 OCR 热修记录表 (支持分包导出为个人通用资产)
@@ -206,6 +224,15 @@ class DocRole(StrEnum):
     HISTORICAL_ARCHIVE = "HISTORICAL_ARCHIVE"
 
 
+class GenreAdapterId(StrEnum):
+    """可插拔分体裁机械适配器标识：一期锁定国标、法律法规、SDS 三类框架 + 保底通用通道，其余体裁后续按插件扩展"""
+    AUTO = "AUTO"
+    NAT_STANDARD = "NAT_STANDARD"
+    STATUTE_LAW = "STATUTE_LAW"
+    SDS_16SEC = "SDS_16SEC"
+    GENERIC_FALLBACK = "GENERIC_FALLBACK"
+
+
 class ValidityStatus(StrEnum):
     ACTIVE = "ACTIVE"
     SUPERSEDED = "SUPERSEDED"
@@ -246,6 +273,7 @@ from .enums import (
     AuditReviewMode,
     BackupExportScope,
     DocRole,
+    GenreAdapterId,
     OcrQualityFlag,
     SubmissionKind,
     TrackScope,
@@ -257,6 +285,7 @@ class BatchIngestRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     folder_or_file_paths: list[str]
     doc_role: DocRole = DocRole.EXTERNAL_NORM
+    adapter_hint: GenreAdapterId = GenreAdapterId.AUTO
     enterprise_id: str | None = None
     language_hint: Literal["auto", "zh", "en"] = "auto"
 
@@ -302,6 +331,7 @@ class EvidenceClauseHit(BaseModel):
     doc_title: str
     std_code: str = ""
     doc_role: DocRole
+    genre_adapter: GenreAdapterId = GenreAdapterId.GENERIC_FALLBACK
     language: str = "zh"
     validity_status: ValidityStatus
     effective_date: str | None = None
@@ -310,6 +340,7 @@ class EvidenceClauseHit(BaseModel):
     status_note: str = ""
     display_text: str
     explanation_text: str = ""
+    cross_ref_uris: list[str] = Field(default_factory=list)
     figure_assets: list[dict[str, Any]] = Field(default_factory=list)
     attached_notes: list[dict[str, Any]] = Field(default_factory=list)
     reader_deeplink_url: str
@@ -358,7 +389,7 @@ class CitationVerifyResult(BaseModel):
 # contracts/py/protocols.py
 from __future__ import annotations
 from typing import Any, Protocol
-from .enums import BackupExportScope
+from .enums import BackupExportScope, GenreAdapterId
 from .models import (
     BatchIngestRequest,
     CitationVerifyRequest,
@@ -369,6 +400,14 @@ from .models import (
     SearchKbRequest,
     SearchKbResponse,
 )
+
+
+class MechanicalGenreAdapterProtocol(Protocol):
+    """可插拔分体裁机械适配器统一骨架契约（零 LLM 改写；一期实现 NAT_STANDARD / STATUTE_LAW / SDS_16SEC + GENERIC_FALLBACK）"""
+    adapter_id: GenreAdapterId
+    def sniff(self, raw_doc_bundle: dict[str, Any]) -> float: ...
+    def extract_doc_subject(self, raw_doc_bundle: dict[str, Any]) -> dict[str, Any]: ...
+    def compile_cards_and_probes(self, raw_doc_bundle: dict[str, Any], doc_subject: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]: ...
 
 
 class CoreKbProtocol(Protocol):
