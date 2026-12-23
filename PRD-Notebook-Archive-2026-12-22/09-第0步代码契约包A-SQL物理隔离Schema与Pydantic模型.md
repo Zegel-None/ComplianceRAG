@@ -1,220 +1,423 @@
-# 第 0 步全局只读代码契约包（Part A）：双库物理隔离 SQL Schema 与 Python Pydantic / Protocol 契约（v2.1 双层落库框架版）
+# 第 0 步全局只读代码契约包（Part A）：双库物理隔离 SQL Schema 与 Python Pydantic / Protocol 契约（v2.1 兼容 omega-ir v1.2 & RAG-Retrieval 定稿版）
 
 > **落盘目标目录**：`D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini\RAG-8\contracts\`
-> 已彻底剔除原三库方案中的 `public_base`、`builtin_sds_catalog`、`cross_domain_triggers`、`mandatory_duty_slots`、硬编码建厂年份过滤及 `Delta Pack` 冗余表，收敛为 **`schema_kb.sql`（单一本地永久库）+ `schema_ephemeral.sql`（带 TTL 临时审稿沙盒）** 与极简跨轨类型契约。
+> 本契约包已与已落盘并通过自动化实测的 `contracts/` 代码 100% 字节级同步：
+> 1. `schema_kb.sql` 100% 增量超集兼容本机 `omega-ir v1.2`（`documents`、`clauses`、`quality_alerts`、`override_ops`、`citations` 等表及 `omega://...` `anchor_uri`）与 `RAG-Retrieval`（`search_probes` 1:1 对齐 `IndexedChunk` / LanceDB `RAG_CHUNKS_SCHEMA`）；
+> 2. 锁定一期 `3+1` 分体裁机械适配器框架（`NAT_STANDARD`、`STATUTE_LAW`、`SDS_16SEC` + `GENERIC_FALLBACK`）及“上层完整语义卡片（`clauses`）+ 下层细粒度检索探针（`search_probes`）”双层结构与 `normative_digest` / `meta_hash` 双哈希分离；
+> 3. `schema_ephemeral.sql` 物理隔离会话级待审草稿沙盒并内置 TTL 到期销毁字段。
 
 ---
 
 ## 1. `contracts/sql/schema_kb.sql`（本地永久知识库 DDL）
 
 ```sql
--- contracts/sql/schema_kb.sql
--- 本地单一永久知识库 (kb_store.db) — 仅本地 Web 工作台/批量导入 CLI 可写，外部 Agent 插件只读
-
+-- contracts/sql/schema_kb.sql (kb_store.db)
+-- 100% additive-compatible with omega-ir canonical_ir_v1.sql (v1.2) & RAG-Retrieval sqlite_index.py
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
 
--- 1. 受审企业极简背景档案表 (丰俭由人：企业名 + 省市区县 + 行业即可启用)
 CREATE TABLE IF NOT EXISTS enterprises (
-    enterprise_id       TEXT PRIMARY KEY,
-    enterprise_name     TEXT NOT NULL,
-    region_code         TEXT NOT NULL,          -- 例: '320571' (检索期自动向上展开 ['CN','320000','320500','320571'])
-    industry_tag        TEXT NOT NULL DEFAULT '',
-    background_note     TEXT NOT NULL DEFAULT '', -- 可选自由补充企业概况，不强制建复杂车间树
-    is_active           INTEGER NOT NULL DEFAULT 0 CHECK (is_active IN (0, 1)),
-    updated_at          TEXT NOT NULL
+    enterprise_id TEXT PRIMARY KEY,
+    enterprise_name TEXT NOT NULL,
+    region_code TEXT NOT NULL,
+    industry_tag TEXT NOT NULL DEFAULT '',
+    background_note TEXT NOT NULL DEFAULT '',
+    is_active INTEGER NOT NULL DEFAULT 0 CHECK (is_active IN (0, 1)),
+    updated_at INTEGER NOT NULL DEFAULT 0
 );
 
--- 2. 批量自动入库任务进度表 (支撑万级文档目录并发静默入库)
 CREATE TABLE IF NOT EXISTS ingest_jobs (
-    job_id              TEXT PRIMARY KEY,
-    source_path_hint    TEXT NOT NULL,
-    default_doc_role    TEXT NOT NULL CHECK (default_doc_role IN ('EXTERNAL_NORM', 'CORP_ACTIVE_RULE', 'HISTORICAL_ARCHIVE')),
-    enterprise_id       TEXT REFERENCES enterprises(enterprise_id) ON DELETE SET NULL,
-    total_files         INTEGER NOT NULL DEFAULT 0,
-    auto_passed_files   INTEGER NOT NULL DEFAULT 0,
+    job_id TEXT PRIMARY KEY,
+    source_path_hint TEXT NOT NULL,
+    default_doc_role TEXT NOT NULL DEFAULT 'EXTERNAL_NORM' CHECK (default_doc_role IN ('EXTERNAL_NORM','CORP_ACTIVE_RULE','HISTORICAL_ARCHIVE')),
+    adapter_hint TEXT NOT NULL DEFAULT 'AUTO',
+    enterprise_id TEXT REFERENCES enterprises(enterprise_id) ON DELETE SET NULL,
+    total_files INTEGER NOT NULL DEFAULT 0,
+    auto_passed_files INTEGER NOT NULL DEFAULT 0,
     low_conf_warn_files INTEGER NOT NULL DEFAULT 0,
-    failed_files        INTEGER NOT NULL DEFAULT 0,
-    job_status          TEXT NOT NULL DEFAULT 'RUNNING' CHECK (job_status IN ('RUNNING', 'COMPLETED', 'FAILED')),
-    created_at          TEXT NOT NULL,
-    finished_at         TEXT
+    failed_files INTEGER NOT NULL DEFAULT 0,
+    peak_gpu_memory_mb REAL NOT NULL DEFAULT 0.0,
+    total_elapsed_ms INTEGER NOT NULL DEFAULT 0,
+    job_status TEXT NOT NULL DEFAULT 'RUNNING' CHECK (job_status IN ('RUNNING','COMPLETED','FAILED')),
+    created_at INTEGER NOT NULL DEFAULT 0,
+    finished_at INTEGER
 );
 
--- 3. 正式入库文档主表与物理删库墓碑表
-CREATE TABLE IF NOT EXISTS kb_docs (
-    doc_id              TEXT PRIMARY KEY,
-    doc_title           TEXT NOT NULL,
-    std_code            TEXT NOT NULL DEFAULT '',   -- 标准号或发文字号，可空
-    doc_role            TEXT NOT NULL CHECK (doc_role IN (
-                            'EXTERNAL_NORM',        -- 外部法规/标准/公文/问答/SDS/手册
-                            'CORP_ACTIVE_RULE',     -- 本公司现行制度/SOP/环评批复 (审下级方案当标尺)
-                            'HISTORICAL_ARCHIVE'    -- 历史存档施工方案/事故报告 (默认静默不卡新方案)
-                        )),
-    enterprise_id       TEXT REFERENCES enterprises(enterprise_id) ON DELETE CASCADE,
-    genre_adapter       TEXT NOT NULL DEFAULT 'GENERIC_FALLBACK' CHECK (genre_adapter IN (
-                            'NAT_STANDARD', 'STATUTE_LAW', 'SDS_16SEC', 'GENERIC_FALLBACK'
-                        )),                         -- 一期锁定国标/法规/SDS三大机械适配器 + 通用保底通道
-    doc_subject_meta_json TEXT NOT NULL DEFAULT '{}', -- 机械抽取的全局主语锚点 (如SDS品名/CAS号、标准适用范围)
-    authority_tier      TEXT NOT NULL DEFAULT 'TECH_RECOMMENDED' CHECK (authority_tier IN (
-                            'STATUTE_MANDATORY', 'CORP_BINDING', 'TECH_RECOMMENDED', 'PRACTICE_REFERENCE'
-                        )),
-    language            TEXT NOT NULL DEFAULT 'zh' CHECK (language IN ('zh', 'en', 'mixed')),
-    region_code         TEXT NOT NULL DEFAULT 'CN',
-    source_file_path    TEXT NOT NULL,              -- 本地离线原始文件相对路径
-    ocr_quality_score   REAL NOT NULL DEFAULT 1.0,
-    ingest_quality_flag TEXT NOT NULL DEFAULT 'AUTO_PASSED' CHECK (ingest_quality_flag IN ('AUTO_PASSED', 'LOW_CONFIDENCE_WARN')),
-    ingested_at         TEXT NOT NULL,
-    -- 隐私隔离硬约束：企业现行家规/批复必须绑定具体企业 ID，物理禁止沦为无主全局文档
+-- Superset of omega-ir `documents` (all RAG-8 additive columns carry defaults for zero-friction upstream upsert)
+CREATE TABLE IF NOT EXISTS documents (
+    doc_id TEXT PRIMARY KEY,
+    corpus_layer TEXT NOT NULL DEFAULT 'L2' CHECK (length(trim(corpus_layer)) > 0),
+    norm_std_code TEXT NOT NULL DEFAULT 'UNKNOWN_STD',
+    title TEXT NOT NULL,
+    version_tag TEXT NOT NULL DEFAULT 'v1',
+    status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (length(trim(status)) > 0),
+    effective_from INTEGER DEFAULT 0,
+    effective_to INTEGER DEFAULT 9999999999,
+    file_sha256 TEXT NOT NULL,
+    source_tier TEXT NOT NULL DEFAULT 'LOCAL_CONTROLLED' CHECK (length(trim(source_tier)) > 0),
+    canonical_url TEXT,
+    updated_at INTEGER NOT NULL,
+    extensions_json TEXT NOT NULL DEFAULT '{}',
+    std_code_raw TEXT NOT NULL DEFAULT '',
+    doc_role TEXT NOT NULL DEFAULT 'EXTERNAL_NORM' CHECK (doc_role IN ('EXTERNAL_NORM','CORP_ACTIVE_RULE','HISTORICAL_ARCHIVE')),
+    enterprise_id TEXT REFERENCES enterprises(enterprise_id) ON DELETE CASCADE,
+    genre_adapter TEXT NOT NULL DEFAULT 'GENERIC_FALLBACK' CHECK (genre_adapter IN ('NAT_STANDARD','STATUTE_LAW','SDS_16SEC','GENERIC_FALLBACK')),
+    doc_subject_meta_json TEXT NOT NULL DEFAULT '{}',
+    authority_tier TEXT NOT NULL DEFAULT 'TECH_RECOMMENDED' CHECK (authority_tier IN ('STATUTE_MANDATORY','CORP_BINDING','TECH_RECOMMENDED','PRACTICE_REFERENCE')),
+    language TEXT NOT NULL DEFAULT 'zh' CHECK (language IN ('zh','en','mixed')),
+    region_code TEXT NOT NULL DEFAULT 'CN',
+    source_file_path TEXT NOT NULL DEFAULT '',
+    ocr_quality_score REAL NOT NULL DEFAULT 1.0,
+    ingest_quality_flag TEXT NOT NULL DEFAULT 'AUTO_PASSED' CHECK (ingest_quality_flag IN ('AUTO_PASSED','LOW_CONFIDENCE_WARN')),
     CHECK (doc_role != 'CORP_ACTIVE_RULE' OR enterprise_id IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS idx_docs_norm_code ON documents(norm_std_code, status);
+CREATE INDEX IF NOT EXISTS idx_docs_role_ent ON documents(doc_role, enterprise_id, region_code);
+
+CREATE TABLE IF NOT EXISTS document_families (
+    doc_id TEXT PRIMARY KEY REFERENCES documents(doc_id) ON DELETE CASCADE,
+    std_family TEXT NOT NULL,
+    std_year TEXT,
+    authority_rank INTEGER NOT NULL DEFAULT 50
 );
 
 CREATE TABLE IF NOT EXISTS tombstone_docs (
-    doc_id              TEXT PRIMARY KEY,
-    doc_title           TEXT NOT NULL,
-    deleted_at          TEXT NOT NULL
+    doc_id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    norm_std_code TEXT NOT NULL DEFAULT '',
+    deleted_at INTEGER NOT NULL
 );
 
--- 4. OCR 质量探针异常抽检队列表 (仅收录低置信度/疑似误切图/断号异常页，绝不阻塞大盘自动入库)
-CREATE TABLE IF NOT EXISTS ocr_review_queue (
-    review_id           TEXT PRIMARY KEY,
-    job_id              TEXT REFERENCES ingest_jobs(job_id) ON DELETE SET NULL,
-    doc_id              TEXT NOT NULL REFERENCES kb_docs(doc_id) ON DELETE CASCADE,
-    page_no             INTEGER NOT NULL,
-    anomaly_type        TEXT NOT NULL CHECK (anomaly_type IN (
-                            'LOW_CHAR_CONFIDENCE', 'SUSPECTED_TEXT_MISCUT_AS_IMAGE',
-                            'TABLE_GRID_BROKEN', 'CLAUSE_SEQUENCE_GAP', 'PARSE_ERROR'
-                        )),
-    severity_score      REAL NOT NULL DEFAULT 0.5,
-    diagnostic_detail   TEXT NOT NULL DEFAULT '',
-    suspect_bbox_json   TEXT NOT NULL DEFAULT '[]',
-    review_status       TEXT NOT NULL DEFAULT 'PENDING' CHECK (review_status IN ('PENDING', 'FIXED', 'IGNORED')),
-    created_at          TEXT NOT NULL
+-- Upper Layer (Canonical Cards): Superset of omega-ir `clauses` (`normative_digest`=content hash, `meta_hash`=status hash)
+CREATE TABLE IF NOT EXISTS clauses (
+    clause_id TEXT PRIMARY KEY,
+    doc_id TEXT NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
+    anchor_uri TEXT NOT NULL UNIQUE,
+    clause_path TEXT NOT NULL,
+    parent_clause_id TEXT,
+    title TEXT,
+    body_text TEXT NOT NULL,
+    deontic_level INTEGER NOT NULL DEFAULT 0 CHECK (deontic_level BETWEEN 0 AND 4),
+    is_mandatory_bold INTEGER NOT NULL DEFAULT 0,
+    locator_type TEXT NOT NULL DEFAULT 'pdf_bbox' CHECK (length(trim(locator_type)) > 0),
+    locator_json TEXT NOT NULL DEFAULT '{}',
+    normative_digest TEXT NOT NULL,
+    verification_state TEXT NOT NULL DEFAULT 'AUTO_PARSED' CHECK (length(trim(verification_state)) > 0),
+    node_kind TEXT NOT NULL DEFAULT 'clause',
+    rich_content TEXT,
+    extensions_json TEXT NOT NULL DEFAULT '{}',
+    chapter_crumb TEXT NOT NULL DEFAULT '',
+    validity_status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (validity_status IN ('ACTIVE','SUPERSEDED')),
+    effective_from INTEGER DEFAULT 0,
+    effective_to INTEGER DEFAULT 9999999999,
+    replaced_by_anchor_uri TEXT,
+    status_note TEXT NOT NULL DEFAULT '',
+    explanation_text TEXT NOT NULL DEFAULT '',
+    meta_hash TEXT NOT NULL DEFAULT ''
 );
+CREATE INDEX IF NOT EXISTS idx_clauses_doc_path ON clauses(doc_id, clause_path);
+CREATE INDEX IF NOT EXISTS idx_clauses_validity ON clauses(doc_id, validity_status);
 
-CREATE INDEX IF NOT EXISTS idx_kb_ocr_review_status ON ocr_review_queue (review_status, severity_score DESC);
-
--- 5A. 上层：完整语义卡片主表 (Canonical Card Layer — 供人类阅读、热修、有效期维护与交付 Agent，双哈希物理分离)
-CREATE TABLE IF NOT EXISTS canonical_blocks (
-    clause_uri          TEXT PRIMARY KEY,
-    doc_id              TEXT NOT NULL REFERENCES kb_docs(doc_id) ON DELETE CASCADE,
-    chapter_crumb       TEXT NOT NULL DEFAULT '',
-    clause_no           TEXT NOT NULL DEFAULT '',
-    validity_status     TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (validity_status IN ('ACTIVE', 'SUPERSEDED')),
-    effective_date      TEXT,                       -- 'YYYY-MM-DD'，可空
-    superseded_date     TEXT,                       -- 'YYYY-MM-DD'，可空
-    replaced_by_uri     TEXT,                       -- 指向修改单或替代新条款 URI
-    status_note         TEXT NOT NULL DEFAULT '',   -- 例: '已被第1号修改单修订' 或 '已被新规范XX替代'
-    is_mandatory_bold   INTEGER NOT NULL DEFAULT 0 CHECK (is_mandatory_bold IN (0, 1)),
-    display_text        TEXT NOT NULL,              -- 上下文完整自洽的原文字面卡片 (零 LLM 改写)
-    explanation_text    TEXT NOT NULL DEFAULT '',   -- 同进同出的《条文说明》
-    cross_refs_json     TEXT NOT NULL DEFAULT '[]', -- 机械提取的显式跨条关联 URI (如法规义务条<->罚则条)
-    figure_assets_json  TEXT NOT NULL DEFAULT '[]', -- 关联工程附图 [{figure_id, caption, page_no, bbox}]
-    content_hash        TEXT NOT NULL DEFAULT '',   -- 正文内容指纹 (变更时才重算下属探针与向量)
-    meta_hash           TEXT NOT NULL DEFAULT '',   -- 状态与标签指纹 (仅状态变更时零向量重算开销)
-    page_no             INTEGER NOT NULL DEFAULT 1,
-    bbox_json           TEXT NOT NULL DEFAULT '[]'
-);
-
-CREATE INDEX IF NOT EXISTS idx_kb_blocks_doc ON canonical_blocks (doc_id, validity_status);
-
--- 5B. 下层：细粒度机械检索探针表 (Search Probe Layer — 压印全局主语/CAS/表头锚点，专供 FTS5 与单一 LanceDB 向量召回后归并母卡片)
+-- Lower Layer (Search Probes): 1-to-1 field-aligned with RAG-Retrieval `IndexedChunk` & LanceDB `RAG_CHUNKS_SCHEMA`
 CREATE TABLE IF NOT EXISTS search_probes (
-    probe_id            TEXT PRIMARY KEY,
-    clause_uri          TEXT NOT NULL REFERENCES canonical_blocks(clause_uri) ON DELETE CASCADE,
-    doc_id              TEXT NOT NULL REFERENCES kb_docs(doc_id) ON DELETE CASCADE,
-    probe_kind          TEXT NOT NULL DEFAULT 'PRIMARY', -- 例: 'PRIMARY', 'TABLE_ROW', 'LAW_SUBCLAUSE', 'SDS_SECTION_PROP'
-    probe_text          TEXT NOT NULL,                   -- 机械压印主语与面包屑后的检索探针文本
-    content_hash        TEXT NOT NULL DEFAULT ''
+    chunk_id TEXT PRIMARY KEY,
+    clause_id TEXT NOT NULL REFERENCES clauses(clause_id) ON DELETE CASCADE,
+    parent_chunk_id TEXT,
+    chunk_kind TEXT NOT NULL DEFAULT 'clause',
+    doc_id TEXT NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
+    corpus_layer TEXT NOT NULL DEFAULT 'L2',
+    norm_std_code TEXT NOT NULL DEFAULT 'UNKNOWN_STD',
+    std_family TEXT NOT NULL DEFAULT 'UNKNOWN_STD',
+    version_tag TEXT NOT NULL DEFAULT 'v1',
+    clause_path TEXT NOT NULL DEFAULT '',
+    anchor_uri TEXT NOT NULL,
+    effective_from INTEGER NOT NULL DEFAULT 0,
+    effective_to INTEGER NOT NULL DEFAULT 9999999999,
+    status TEXT NOT NULL DEFAULT 'ACTIVE',
+    is_mandatory_bold INTEGER NOT NULL DEFAULT 0,
+    deontic_level INTEGER NOT NULL DEFAULT 0,
+    verification_state TEXT NOT NULL DEFAULT 'AUTO_PARSED',
+    text_clean TEXT NOT NULL,
+    bm25_body TEXT NOT NULL DEFAULT '',
+    bm25_crumb TEXT NOT NULL DEFAULT '',
+    normative_digest TEXT NOT NULL DEFAULT '',
+    embedding_status TEXT NOT NULL DEFAULT 'PENDING' CHECK (embedding_status IN ('PENDING','READY','FAILED')),
+    embedding_model TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_probes_clause ON search_probes(clause_id);
+CREATE INDEX IF NOT EXISTS idx_probes_doc ON search_probes(doc_id, status);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS clauses_fts_trigram USING fts5(
+    clause_id UNINDEXED, doc_id UNINDEXED, norm_std_code, clause_path, title, context_text, tokenize='trigram'
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS probes_fts_trigram USING fts5(
+    chunk_id UNINDEXED, clause_id UNINDEXED, doc_id UNINDEXED, norm_std_code, clause_path, text_clean, tokenize='trigram'
 );
 
-CREATE INDEX IF NOT EXISTS idx_kb_probes_card ON search_probes (clause_uri);
+-- omega-ir v1.2 & RAG-Retrieval compatible graph, asset, outbox, quality_alerts, and override_ops tables
+CREATE TABLE IF NOT EXISTS citations (
+    src_clause_id TEXT NOT NULL,
+    dst_norm_code TEXT NOT NULL,
+    dst_clause_path TEXT,
+    edge_type TEXT NOT NULL CHECK (length(trim(edge_type)) > 0),
+    extensions_json TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (src_clause_id, dst_norm_code, dst_clause_path, edge_type)
+) WITHOUT ROWID;
 
-CREATE VIRTUAL TABLE IF NOT EXISTS fts_probes USING fts5(
-    probe_id UNINDEXED, clause_uri UNINDEXED, probe_text, tokenize='unicode61'
+CREATE TABLE IF NOT EXISTS jtms_rev_adj (
+    upstream_norm_code TEXT NOT NULL,
+    upstream_clause_path TEXT NOT NULL,
+    downstream_clause_id TEXT NOT NULL,
+    invalidation_state TEXT NOT NULL DEFAULT 'CLEAN' CHECK (length(trim(invalidation_state)) > 0),
+    PRIMARY KEY (upstream_norm_code, upstream_clause_path, downstream_clause_id)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS sync_watermark (
+    singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
+    committed_lance_version INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+INSERT OR IGNORE INTO sync_watermark(singleton_id, committed_lance_version, updated_at) VALUES (1, 0, 0);
+
+CREATE TABLE IF NOT EXISTS index_outbox (
+    batch_id TEXT PRIMARY KEY,
+    op_type TEXT NOT NULL CHECK (length(trim(op_type)) > 0),
+    payload_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','COMMITTED','FAILED')),
+    target_lance_version INTEGER,
+    created_at INTEGER NOT NULL
 );
 
--- 6. 原地双模 OCR 热修记录表 (支持分包导出为个人通用资产)
-CREATE TABLE IF NOT EXISTS ocr_overrides (
-    override_id         TEXT PRIMARY KEY,
-    clause_uri          TEXT NOT NULL UNIQUE REFERENCES canonical_blocks(clause_uri) ON DELETE CASCADE,
-    op_type             TEXT NOT NULL CHECK (op_type IN ('TEXT_FIX', 'IMAGE_TO_TEXT')),
-    base_text_hash      TEXT NOT NULL,              -- 记录原文本指纹，防文档换版时旧补丁误盖新条文
-    patched_text        TEXT NOT NULL,
-    crop_bbox_json      TEXT NOT NULL DEFAULT '[]',
-    updated_at          TEXT NOT NULL
+CREATE TABLE IF NOT EXISTS artifacts (
+    artifact_id TEXT PRIMARY KEY,
+    doc_id TEXT NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
+    owner_clause_id TEXT,
+    artifact_kind TEXT NOT NULL CHECK (length(trim(artifact_kind)) > 0),
+    rel_path TEXT,
+    media_type TEXT,
+    sha256 TEXT,
+    page_no INTEGER,
+    locator_json TEXT,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_artifacts_doc_kind ON artifacts(doc_id, artifact_kind);
+
+CREATE TABLE IF NOT EXISTS handoff_manifests (
+    handoff_id TEXT PRIMARY KEY,
+    doc_id TEXT NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
+    schema_version TEXT NOT NULL,
+    producer_name TEXT NOT NULL,
+    producer_version TEXT NOT NULL,
+    capabilities_json TEXT NOT NULL DEFAULT '[]',
+    telemetry_json TEXT NOT NULL DEFAULT '{}',
+    retrieval_hints_json TEXT NOT NULL DEFAULT '{}',
+    extensions_json TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL
 );
 
--- 7. 书签式笔记与文档变动轻提醒表 (笔记挂在企业或个人通用本下，换版/删书绝不丢笔记)
+CREATE TABLE IF NOT EXISTS table_assets (
+    table_id TEXT PRIMARY KEY,
+    doc_id TEXT NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
+    owner_clause_id TEXT,
+    table_number TEXT NOT NULL DEFAULT '',
+    caption TEXT NOT NULL DEFAULT '',
+    clause_path TEXT NOT NULL DEFAULT '',
+    global_conditions_json TEXT NOT NULL DEFAULT '[]',
+    spanned_pages_json TEXT NOT NULL DEFAULT '[]',
+    page_spans_json TEXT NOT NULL DEFAULT '[]',
+    html TEXT NOT NULL DEFAULT '',
+    footnotes_json TEXT NOT NULL DEFAULT '[]',
+    locator_json TEXT NOT NULL DEFAULT '{}',
+    extensions_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS table_cells (
+    table_id TEXT NOT NULL REFERENCES table_assets(table_id) ON DELETE CASCADE,
+    doc_id TEXT NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
+    row_idx INTEGER NOT NULL,
+    col_idx INTEGER NOT NULL,
+    row_span INTEGER NOT NULL DEFAULT 1,
+    col_span INTEGER NOT NULL DEFAULT 1,
+    is_header INTEGER NOT NULL DEFAULT 0,
+    col_header_path_json TEXT NOT NULL DEFAULT '[]',
+    row_header_path_json TEXT NOT NULL DEFAULT '[]',
+    parent_category_path_json TEXT NOT NULL DEFAULT '[]',
+    text TEXT NOT NULL DEFAULT '',
+    footnote_markers_json TEXT NOT NULL DEFAULT '[]',
+    embedded_figure_ids_json TEXT NOT NULL DEFAULT '[]',
+    confidence_status TEXT NOT NULL DEFAULT 'VERIFIED_CLEAN',
+    page_no INTEGER NOT NULL DEFAULT 1,
+    bbox_json TEXT NOT NULL DEFAULT '[]',
+    smiles TEXT,
+    extensions_json TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (table_id, row_idx, col_idx)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS metrics (
+    metric_id TEXT PRIMARY KEY,
+    doc_id TEXT NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
+    owner_clause_id TEXT,
+    raw_span TEXT NOT NULL DEFAULT '',
+    operator TEXT NOT NULL DEFAULT '',
+    numeric_value REAL NOT NULL DEFAULT 0.0,
+    unit TEXT NOT NULL DEFAULT '',
+    extensions_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS page_manifests (
+    doc_id TEXT NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
+    page_no INTEGER NOT NULL,
+    width_pt REAL,
+    height_pt REAL,
+    rotation_deg INTEGER NOT NULL DEFAULT 0,
+    deskew_angle_deg REAL NOT NULL DEFAULT 0.0,
+    parse_mode TEXT NOT NULL DEFAULT 'UNKNOWN',
+    garble_ratio_before REAL NOT NULL DEFAULT 0.0,
+    garble_ratio_after REAL NOT NULL DEFAULT 0.0,
+    seal_detected INTEGER NOT NULL DEFAULT 0,
+    page_image_rel_path TEXT,
+    purified_image_rel_path TEXT,
+    visual_embeddings_ref TEXT,
+    extensions_json TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (doc_id, page_no)
+) WITHOUT ROWID;
+
+-- Superset of omega-ir `quality_alerts` (serves directly as RAG-8 OCR anomaly review queue)
+CREATE TABLE IF NOT EXISTS quality_alerts (
+    alert_id TEXT PRIMARY KEY,
+    doc_id TEXT NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
+    owner_clause_id TEXT,
+    owner_table_id TEXT,
+    reason TEXT NOT NULL,
+    suspect_text TEXT NOT NULL DEFAULT '',
+    confidence_score REAL NOT NULL DEFAULT 0.0,
+    page_no INTEGER NOT NULL DEFAULT 1,
+    bbox_json TEXT NOT NULL DEFAULT '[]',
+    raw_crop_image_rel_path TEXT NOT NULL DEFAULT '',
+    extensions_json TEXT NOT NULL DEFAULT '{}',
+    job_id TEXT REFERENCES ingest_jobs(job_id) ON DELETE SET NULL,
+    severity_score REAL NOT NULL DEFAULT 0.5,
+    diagnostic_detail TEXT NOT NULL DEFAULT '',
+    review_status TEXT NOT NULL DEFAULT 'PENDING' CHECK (review_status IN ('PENDING','FIXED','IGNORED')),
+    created_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_quality_alerts_doc ON quality_alerts(doc_id, owner_clause_id);
+CREATE INDEX IF NOT EXISTS idx_quality_alerts_review ON quality_alerts(review_status, severity_score DESC);
+
+-- Superset of omega-ir & RAG-Retrieval `override_ops` + `patch_review_queue` (in-place dual-mode OCR hotfix)
+CREATE TABLE IF NOT EXISTS override_ops (
+    op_id TEXT PRIMARY KEY,
+    file_sha256 TEXT NOT NULL,
+    doc_id TEXT,
+    clause_id TEXT,
+    anchor_uri TEXT,
+    page_no INTEGER,
+    op_type TEXT NOT NULL DEFAULT 'TEXT_FIX' CHECK (op_type IN ('TEXT_FIX','IMAGE_TO_TEXT')),
+    locator_fingerprint TEXT NOT NULL DEFAULT '{}',
+    crop_bbox_json TEXT NOT NULL DEFAULT '[]',
+    prefix_hash TEXT NOT NULL DEFAULT '',
+    suffix_hash TEXT NOT NULL DEFAULT '',
+    original_normative_digest TEXT,
+    patched_text TEXT NOT NULL,
+    operator_note TEXT,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_override_sha ON override_ops(file_sha256, page_no);
+CREATE INDEX IF NOT EXISTS idx_override_ops_clause ON override_ops(clause_id);
+
+CREATE TABLE IF NOT EXISTS patch_review_queue (
+    conflict_id TEXT PRIMARY KEY,
+    op_id TEXT NOT NULL,
+    doc_id TEXT NOT NULL,
+    clause_id TEXT,
+    clause_path TEXT,
+    reason TEXT NOT NULL,
+    patched_text TEXT NOT NULL,
+    current_text TEXT,
+    status TEXT NOT NULL DEFAULT 'PENDING',
+    created_at INTEGER NOT NULL
+);
+
+-- Bookmark notes (non-cascading anchor_uri / clause_id bookmarks so doc replacement/deletion never loses notes)
 CREATE TABLE IF NOT EXISTS bookmark_notes (
-    note_id             TEXT PRIMARY KEY,
-    scope_type          TEXT NOT NULL CHECK (scope_type IN ('ENTERPRISE_PRIVATE', 'PERSONAL_GENERAL')),
-    enterprise_id       TEXT REFERENCES enterprises(enterprise_id) ON DELETE CASCADE,
-    note_content        TEXT NOT NULL,
-    todo_status         TEXT NOT NULL DEFAULT 'NONE' CHECK (todo_status IN ('NONE', 'OPEN_TODO', 'DONE')),
-    bookmarked_uris_json TEXT NOT NULL DEFAULT '[]', -- 仅作书签引用，无外键级联删除
+    note_id TEXT PRIMARY KEY,
+    scope_type TEXT NOT NULL CHECK (scope_type IN ('ENTERPRISE_PRIVATE','PERSONAL_GENERAL')),
+    enterprise_id TEXT REFERENCES enterprises(enterprise_id) ON DELETE CASCADE,
+    note_content TEXT NOT NULL,
+    todo_status TEXT NOT NULL DEFAULT 'NONE' CHECK (todo_status IN ('NONE','OPEN_TODO','DONE')),
+    bookmarked_uris_json TEXT NOT NULL DEFAULT '[]',
     has_doc_change_alert INTEGER NOT NULL DEFAULT 0 CHECK (has_doc_change_alert IN (0, 1)),
-    change_alert_hint   TEXT NOT NULL DEFAULT '',
-    updated_at          TEXT NOT NULL,
+    change_alert_hint TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL DEFAULT 0,
     CHECK (scope_type != 'ENTERPRISE_PRIVATE' OR enterprise_id IS NOT NULL)
 );
 ```
 
 ---
 
-## 2. `contracts/sql/schema_ephemeral.sql`（临时审稿沙盒 DDL）
+## 2. `contracts/sql/schema_ephemeral.sql`（会话临时审稿沙盒 DDL）
 
 ```sql
--- contracts/sql/schema_ephemeral.sql
--- 会话级临时审稿沙盒 (ephemeral_sandbox.db) — 严禁流向 kb_store，到期自动物理擦除
-
+-- contracts/sql/schema_ephemeral.sql (ephemeral_sandbox.db)
+-- Session-scoped temporary draft audit sandbox (physically isolated from kb_store, auto-purged on TTL)
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
 PRAGMA secure_delete = ON;
 
 CREATE TABLE IF NOT EXISTS ephemeral_docs (
-    ephemeral_doc_id    TEXT PRIMARY KEY,
-    session_id          TEXT NOT NULL,
-    filename            TEXT NOT NULL,
-    review_mode         TEXT NOT NULL DEFAULT 'SUBORDINATE_PLAN' CHECK (review_mode IN (
-                            'SUBORDINATE_PLAN', 'SELF_RULE_REVISION'
-                        )),
-    submission_kind     TEXT NOT NULL DEFAULT 'NEW_OR_FULL_REVISION' CHECK (submission_kind IN (
-                            'NEW_OR_FULL_REVISION',  -- 新审或传 v2 全文修订稿 (必须重置漏项账本)
-                            'SUPPLEMENT_ATTACHMENT'  -- 同会话补传缺失附件 (接续原断链账本)
-                        )),
-    target_corp_doc_id  TEXT,                        -- SELF_RULE_REVISION 时关联旧版家规 doc_id
-    created_at          TEXT NOT NULL,
-    expires_at          TEXT NOT NULL                -- TTL 到期时间戳，后台定时清理
+    ephemeral_doc_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    file_sha256 TEXT NOT NULL DEFAULT '',
+    review_mode TEXT NOT NULL DEFAULT 'SUBORDINATE_PLAN' CHECK (review_mode IN (
+        'SUBORDINATE_PLAN',
+        'SELF_RULE_REVISION'
+    )),
+    submission_kind TEXT NOT NULL DEFAULT 'NEW_OR_FULL_REVISION' CHECK (submission_kind IN (
+        'NEW_OR_FULL_REVISION',
+        'SUPPLEMENT_ATTACHMENT'
+    )),
+    target_corp_doc_id TEXT,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_ephemeral_expires ON ephemeral_docs(expires_at);
 
 CREATE TABLE IF NOT EXISTS ephemeral_slices (
-    slice_id            TEXT PRIMARY KEY,
-    ephemeral_doc_id    TEXT NOT NULL REFERENCES ephemeral_docs(ephemeral_doc_id) ON DELETE CASCADE,
-    seq_no              INTEGER NOT NULL,
-    chapter_label       TEXT NOT NULL,
-    slice_text          TEXT NOT NULL,
-    mentioned_docs_json TEXT NOT NULL DEFAULT '[]'   -- 文中提及的《XX制度》《XX作业票》或标准号
+    slice_id TEXT PRIMARY KEY,
+    ephemeral_doc_id TEXT NOT NULL REFERENCES ephemeral_docs(ephemeral_doc_id) ON DELETE CASCADE,
+    seq_no INTEGER NOT NULL,
+    chapter_label TEXT NOT NULL,
+    locator_type TEXT NOT NULL DEFAULT 'docx_para',
+    locator_json TEXT NOT NULL DEFAULT '{}',
+    slice_text TEXT NOT NULL,
+    mentioned_docs_json TEXT NOT NULL DEFAULT '[]'
 );
+CREATE INDEX IF NOT EXISTS idx_ephemeral_slices_doc ON ephemeral_slices(ephemeral_doc_id, seq_no);
 
 CREATE TABLE IF NOT EXISTS audit_handoff_ledger (
-    ledger_id               TEXT PRIMARY KEY,        -- 绑定审核批次而非粗暴覆盖整个 session
-    session_id              TEXT NOT NULL,
-    root_ephemeral_doc_id   TEXT NOT NULL REFERENCES ephemeral_docs(ephemeral_doc_id) ON DELETE CASCADE,
+    ledger_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    root_ephemeral_doc_id TEXT NOT NULL REFERENCES ephemeral_docs(ephemeral_doc_id) ON DELETE CASCADE,
     confirmed_premises_json TEXT NOT NULL DEFAULT '{}',
-    findings_json           TEXT NOT NULL DEFAULT '[]',
+    findings_json TEXT NOT NULL DEFAULT '[]',
     verified_corp_docs_json TEXT NOT NULL DEFAULT '[]',
     missing_doc_branches_json TEXT NOT NULL DEFAULT '[]',
-    updated_at              TEXT NOT NULL
+    updated_at INTEGER NOT NULL
 );
 ```
 
 ---
 
-## 3. `contracts/py/enums.py` & `models.py` & `protocols.py`
+## 3. `contracts/py/enums.py`（全局极简枚举契约）
 
 ```python
-# contracts/py/enums.py
+# SPDX-License-Identifier: MIT
+"""Core enums & open taxonomy constants compatible with omega-ir v1.2 primitives."""
+
 from __future__ import annotations
+
 from enum import StrEnum
 
 
@@ -224,8 +427,15 @@ class DocRole(StrEnum):
     HISTORICAL_ARCHIVE = "HISTORICAL_ARCHIVE"
 
 
+class AuthorityTier(StrEnum):
+    STATUTE_MANDATORY = "STATUTE_MANDATORY"      # Maps to omega-ir corpus_layer L1 / L2
+    CORP_BINDING = "CORP_BINDING"                # Maps to omega-ir corpus_layer L4
+    TECH_RECOMMENDED = "TECH_RECOMMENDED"        # Maps to omega-ir corpus_layer L3
+    PRACTICE_REFERENCE = "PRACTICE_REFERENCE"    # Maps to omega-ir corpus_layer L5
+
+
 class GenreAdapterId(StrEnum):
-    """可插拔分体裁机械适配器标识：一期锁定国标、法律法规、SDS 三类框架 + 保底通用通道，其余体裁后续按插件扩展"""
+    """Phase 1 locked 3+1 mechanical adapters; open for future plug-in registration."""
     AUTO = "AUTO"
     NAT_STANDARD = "NAT_STANDARD"
     STATUTE_LAW = "STATUTE_LAW"
@@ -262,16 +472,34 @@ class SubmissionKind(StrEnum):
 class BackupExportScope(StrEnum):
     PERSONAL_GENERAL_ONLY = "PERSONAL_GENERAL_ONLY"
     WITH_ENTERPRISE_PRIVATE = "WITH_ENTERPRISE_PRIVATE"
+
+
+# Default mapping from RAG-8 (doc_role, authority_tier) -> omega-ir corpus_layer
+AUTHORITY_TO_CORPUS_LAYER: dict[AuthorityTier, str] = {
+    AuthorityTier.STATUTE_MANDATORY: "L2",
+    AuthorityTier.TECH_RECOMMENDED: "L3",
+    AuthorityTier.CORP_BINDING: "L4",
+    AuthorityTier.PRACTICE_REFERENCE: "L5",
+}
 ```
 
+---
+
+## 4. `contracts/py/models.py`（跨轨 Pydantic v2 数据模型契约）
+
 ```python
-# contracts/py/models.py
+# SPDX-License-Identifier: MIT
+"""Pydantic v2 contract models aligned 1-to-1 with omega-ir v1.2 & RAG-Retrieval."""
+
 from __future__ import annotations
+
 from typing import Any, Literal
+
 from pydantic import BaseModel, ConfigDict, Field
+
 from .enums import (
     AuditReviewMode,
-    BackupExportScope,
+    AuthorityTier,
     DocRole,
     GenreAdapterId,
     OcrQualityFlag,
@@ -281,12 +509,104 @@ from .enums import (
 )
 
 
+class _OpenContractModel(BaseModel):
+    """Matches omega-ir _OpenModel (`extra='allow'` + `extensions`) for lossless handoff."""
+    model_config = ConfigDict(extra="allow")
+    extensions: dict[str, Any] = Field(default_factory=dict)
+
+
+class DocumentMetaRecord(_OpenContractModel):
+    """Superset of omega-ir `DocumentRecord` with RAG-8 role, adapter, and region tags."""
+    doc_id: str
+    corpus_layer: str = "L2"
+    norm_std_code: str = "UNKNOWN_STD"
+    std_code_raw: str = ""
+    title: str
+    version_tag: str = "v1"
+    status: str = "ACTIVE"
+    effective_from: int = 0
+    effective_to: int = 9999999999
+    file_sha256: str
+    source_tier: str = "LOCAL_CONTROLLED"
+    doc_role: DocRole = DocRole.EXTERNAL_NORM
+    enterprise_id: str | None = None
+    genre_adapter: GenreAdapterId = GenreAdapterId.GENERIC_FALLBACK
+    doc_subject_meta: dict[str, Any] = Field(default_factory=dict)
+    authority_tier: AuthorityTier = AuthorityTier.TECH_RECOMMENDED
+    language: Literal["zh", "en", "mixed"] = "zh"
+    region_code: str = "CN"
+    source_file_path: str = ""
+    ocr_quality_score: float = 1.0
+    ingest_quality_flag: OcrQualityFlag = OcrQualityFlag.AUTO_PASSED
+
+
+class CanonicalClauseCard(_OpenContractModel):
+    """Upper-layer semantic card: superset of omega-ir `ClauseNode` with split hashes."""
+    clause_id: str
+    doc_id: str
+    corpus_layer: str = "L2"
+    norm_std_code: str = "UNKNOWN_STD"
+    version_tag: str = "v1"
+    clause_path: str
+    parent_clause_id: str | None = None
+    title: str | None = None
+    chapter_crumb: str = ""
+    node_kind: str = "clause"
+    body_text: str
+    rich_content: str | None = None
+    explanation_text: str = ""
+    deontic_level: int = 0
+    is_mandatory_bold: bool = False
+    locator_type: str = "pdf_bbox"
+    locator: dict[str, Any] = Field(default_factory=dict)
+    anchor_uri: str
+    normative_digest: str  # Content hash (Salsa backdating digest)
+    meta_hash: str = ""    # Metadata/status hash (zero embedding recompute on flip)
+    verification_state: str = "AUTO_PARSED"
+    validity_status: ValidityStatus = ValidityStatus.ACTIVE
+    effective_from: int = 0
+    effective_to: int = 9999999999
+    replaced_by_anchor_uri: str | None = None
+    status_note: str = ""
+
+
+class SearchProbeChunk(_OpenContractModel):
+    """Lower-layer mechanical probe: 1-to-1 compatible with RAG-Retrieval `IndexedChunk`."""
+    chunk_id: str
+    clause_id: str
+    parent_chunk_id: str | None = None
+    chunk_kind: str = "clause"
+    doc_id: str
+    corpus_layer: str = "L2"
+    norm_std_code: str = "UNKNOWN_STD"
+    std_family: str = "UNKNOWN_STD"
+    version_tag: str = "v1"
+    clause_path: str
+    anchor_uri: str
+    effective_from: int = 0
+    effective_to: int = 9999999999
+    status: str = "ACTIVE"  # Mirrors parent card `validity_status` for LanceDB filtering
+    is_mandatory_bold: bool = False
+    deontic_level: int = 0
+    verification_state: str = "AUTO_PARSED"
+    text_clean: str
+    context_text: str = ""
+    bm25_body: str = ""
+    bm25_crumb: str = ""
+    normative_digest: str = ""
+    embedding_status: Literal["PENDING", "READY", "FAILED"] = "PENDING"
+    embedding_model: str | None = None
+    dense_vec: list[float] | None = None
+
+
 class BatchIngestRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     folder_or_file_paths: list[str]
     doc_role: DocRole = DocRole.EXTERNAL_NORM
     adapter_hint: GenreAdapterId = GenreAdapterId.AUTO
+    authority_tier: AuthorityTier = AuthorityTier.TECH_RECOMMENDED
     enterprise_id: str | None = None
+    region_code: str = "CN"
     language_hint: Literal["auto", "zh", "en"] = "auto"
 
 
@@ -297,19 +617,27 @@ class IngestJobStatus(BaseModel):
     auto_passed_files: int
     low_conf_warn_files: int
     failed_files: int
+    peak_gpu_memory_mb: float = 0.0
+    total_elapsed_ms: int = 0
     job_status: Literal["RUNNING", "COMPLETED", "FAILED"]
 
 
-class OcrAnomalyItem(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    review_id: str
+class OcrAnomalyItem(_OpenContractModel):
+    """Compatible superset of omega-ir `QualityAlert` + review workflow fields."""
+    alert_id: str
     doc_id: str
-    doc_title: str
-    page_no: int
-    anomaly_type: str
-    severity_score: float
-    diagnostic_detail: str
-    review_status: Literal["PENDING", "FIXED", "IGNORED"]
+    doc_title: str = ""
+    owner_clause_id: str | None = None
+    owner_table_id: str | None = None
+    page_no: int = Field(default=1, ge=1)
+    reason: str
+    suspect_text: str = ""
+    confidence_score: float = 0.0
+    severity_score: float = 0.5
+    diagnostic_detail: str = ""
+    bbox: list[float] = Field(default_factory=list)
+    raw_crop_image_rel_path: str = ""
+    review_status: Literal["PENDING", "FIXED", "IGNORED"] = "PENDING"
 
 
 class SearchKbRequest(BaseModel):
@@ -317,35 +645,45 @@ class SearchKbRequest(BaseModel):
     query: str
     enterprise_id: str | None = None
     track_scope: TrackScope = TrackScope.CN_ONLY
+    as_of_ts: int | None = None
     include_superseded: bool = False
     include_historical_archive: bool = False
     exclude_corp_doc_id_to_diff: str | None = None
+    rerank_tier: Literal["auto", "0.6b", "4b", "none"] = "auto"
     top_k: int = Field(default=12, ge=1, le=50)
 
 
-class EvidenceClauseHit(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class EvidenceClauseHit(_OpenContractModel):
+    """Compatible superset of RAG-Retrieval `SearchHit` with deep-link & validity metadata."""
     citation_index: int
-    clause_uri: str
+    clause_id: str
+    anchor_uri: str
     doc_id: str
     doc_title: str
-    std_code: str = ""
-    doc_role: DocRole
+    norm_std_code: str = "UNKNOWN_STD"
+    std_code_raw: str = ""
+    clause_path: str = ""
+    doc_role: DocRole = DocRole.EXTERNAL_NORM
     genre_adapter: GenreAdapterId = GenreAdapterId.GENERIC_FALLBACK
     language: str = "zh"
-    validity_status: ValidityStatus
-    effective_date: str | None = None
-    superseded_date: str | None = None
-    replaced_by_uri: str | None = None
+    validity_status: ValidityStatus = ValidityStatus.ACTIVE
+    effective_from: int = 0
+    effective_to: int = 9999999999
+    replaced_by_anchor_uri: str | None = None
     status_note: str = ""
-    display_text: str
+    deontic_level: int = 0
+    is_mandatory_bold: bool = False
+    body_text: str
     explanation_text: str = ""
     cross_ref_uris: list[str] = Field(default_factory=list)
     figure_assets: list[dict[str, Any]] = Field(default_factory=list)
     attached_notes: list[dict[str, Any]] = Field(default_factory=list)
+    locator_type: str = "pdf_bbox"
+    locator: dict[str, Any] = Field(default_factory=dict)
+    normative_digest: str = ""
+    verification_state: str = "AUTO_PARSED"
+    final_score: float = 0.0
     reader_deeplink_url: str
-    page_no: int = 1
-    bbox: list[float] = Field(default_factory=list)
 
 
 class SearchKbResponse(BaseModel):
@@ -370,7 +708,8 @@ class EphemeralStageRequest(BaseModel):
 class CitationVerifyRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     draft_output_markdown: str
-    allowed_clause_uris: list[str]
+    allowed_anchor_uris: list[str]
+    allowed_clause_ids: list[str] = Field(default_factory=list)
     input_mentioned_doc_names: list[str] = Field(default_factory=list)
     proposed_online_search_query: str | None = None
     forbidden_sensitive_terms: list[str] = Field(default_factory=list)
@@ -385,13 +724,22 @@ class CitationVerifyResult(BaseModel):
     leaked_terms_in_query: list[str] = Field(default_factory=list)
 ```
 
+---
+
+## 5. `contracts/py/protocols.py`（跨轨依赖反转 Protocol 接口）
+
 ```python
-# contracts/py/protocols.py
+# SPDX-License-Identifier: MIT
+"""Cross-track protocols directly bridging omega-ir IngestHandoffEnvelope & RAG-Retrieval."""
+
 from __future__ import annotations
+
 from typing import Any, Protocol
+
 from .enums import BackupExportScope, GenreAdapterId
 from .models import (
     BatchIngestRequest,
+    CanonicalClauseCard,
     CitationVerifyRequest,
     CitationVerifyResult,
     EphemeralStageRequest,
@@ -399,29 +747,50 @@ from .models import (
     OcrAnomalyItem,
     SearchKbRequest,
     SearchKbResponse,
+    SearchProbeChunk,
 )
 
 
 class MechanicalGenreAdapterProtocol(Protocol):
-    """可插拔分体裁机械适配器统一骨架契约（零 LLM 改写；一期实现 NAT_STANDARD / STATUTE_LAW / SDS_16SEC + GENERIC_FALLBACK）"""
+    """
+    Pluggable zero-LLM mechanical adapter operating directly on an omega-ir
+    `IngestHandoffEnvelope` / `CanonicalIRBatch` (produced by RAG-OCR or RAG-Office).
+    Phase 1 locked implementations: NAT_STANDARD, STATUTE_LAW, SDS_16SEC + GENERIC_FALLBACK.
+    """
+
     adapter_id: GenreAdapterId
-    def sniff(self, raw_doc_bundle: dict[str, Any]) -> float: ...
-    def extract_doc_subject(self, raw_doc_bundle: dict[str, Any]) -> dict[str, Any]: ...
-    def compile_cards_and_probes(self, raw_doc_bundle: dict[str, Any], doc_subject: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]: ...
+
+    def sniff(self, handoff_or_batch: Any) -> float: ...
+
+    def extract_doc_subject(self, handoff_or_batch: Any) -> dict[str, Any]: ...
+
+    def compile_cards_and_probes(
+        self,
+        handoff_or_batch: Any,
+        doc_subject: dict[str, Any],
+    ) -> tuple[list[CanonicalClauseCard], list[SearchProbeChunk]]: ...
 
 
 class CoreKbProtocol(Protocol):
-    """轨道 A 实现：批量入库、OCR 质检队列、单本地库检索、热修与分包备份"""
+    """Track A contract: batch silent ingest, quality_alerts queue, unified search, override_ops hotfix, backup."""
+
     async def start_batch_ingest(self, req: BatchIngestRequest) -> IngestJobStatus: ...
     async def get_ingest_job(self, job_id: str) -> IngestJobStatus: ...
     async def list_ocr_anomalies(self, only_pending: bool = True) -> list[OcrAnomalyItem]: ...
     async def search_kb(self, req: SearchKbRequest) -> SearchKbResponse: ...
-    async def apply_hotfix(self, clause_uri: str, op_type: str, patched_text: str) -> dict[str, Any]: ...
+    async def apply_hotfix(
+        self,
+        clause_id_or_anchor_uri: str,
+        op_type: str,
+        patched_text: str,
+        crop_bbox: list[float] | None = None,
+    ) -> dict[str, Any]: ...
     async def export_backup(self, scope: BackupExportScope, enterprise_id: str | None) -> tuple[str, bytes]: ...
 
 
 class EphemeralAuditProtocol(Protocol):
-    """轨道 B 实现：临时草稿审稿沙盒、续审/重审账本、TTL 清理与输出引证校验"""
+    """Track B contract: TTL-isolated ephemeral draft sandbox, audit handoff ledger, citation post-check."""
+
     async def stage_ephemeral_doc(self, req: EphemeralStageRequest) -> dict[str, Any]: ...
     async def get_audit_slices(self, ledger_id: str, offset: int, limit: int) -> dict[str, Any]: ...
     async def update_audit_ledger(self, ledger_id: str, patch: dict[str, Any]) -> dict[str, Any]: ...

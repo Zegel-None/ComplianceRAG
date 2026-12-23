@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rag8-compliance-engine"
+version = "2.1.0"
+description = "Local multi-genre compliance knowledge engine & universal Agent review workbench"
+readme = "PRD-Notebook-Archive-2026-12-22/02-全行业本地合规知识引擎与审查工作台-PRD-v2.0-极简定稿版.md"
+requires-python = ">=3.11"
+license = {text = "MIT"}
+dependencies = [
+    "pydantic>=2.6",
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["contracts/tests", "packages"]
+pythonpath = ["."]
+
+[tool.mypy]
+python_version = "3.11"
+strict = false
+warn_unused_configs = true

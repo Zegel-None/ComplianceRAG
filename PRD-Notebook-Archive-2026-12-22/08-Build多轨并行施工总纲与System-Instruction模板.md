@@ -52,7 +52,7 @@ D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini\RAG-8\
 | :--- | :--- | :--- | :--- | :--- |
 | **Track A**<br>知识库与检索内核 | `packages/track_a_core_kb/` | `RAG-OCR`<br>`RAG-Retrieval`<br>`RAG-Office`<br>`omega-ir` | **A1.** `kb_store.db`（完整卡片 + 检索探针双层表、内容/状态双哈希）+ LanceDB 初始化、企业属地向上级联与分包备份/还原<br>**A2.** 万级目录批量无阻塞入库 + 可插拔机械适配器骨架（一期仅实现**国标 `NAT_STANDARD`、法律法规 `STATUTE_LAW`、说明书 `SDS_16SEC`** 三类框架 + `GENERIC_FALLBACK` 保底通道，零 LLM 改写）+ `alerts_gate` 异常页异步入队<br>**A3.** 单一标尺探针混合检索与母卡片归并装配、`ACTIVE/SUPERSEDED` 条款双态开关、`doc_role` 三分类闸门与原地双模热修 | `pytest packages/track_a_core_kb/tests -q` |
 | **Track B**<br>通用 MCP 与审稿沙盒 | `packages/track_b_audit_mcp/` | `RAG-Retrieval`<br>`RAG-Office` | **B1.** `ephemeral_sandbox.db` 临时草稿切片（Word/PDF）、TTL 到期物理擦除与一键清理<br>**B2.** `AuditHandoffLedger` 会话进度账本（严格区分 `SUPPLEMENT_ATTACHMENT` 续审与 `NEW_OR_FULL_REVISION` 重置）及带批注 `.docx` 导出<br>**B3.** `CitationPostCheck` 引证核验（校验深链真实性、放行未入库缺件汇报、脱敏检查联网搜索建议词）与 6-Tool 通用 MCP Server 封装 | `pytest packages/track_b_audit_mcp/tests -q` |
-| **Track C**<br>本地 Web 工作台 | `packages/track_c_web_workbench/` | `contracts/ts/` | **C1.** 面板 1：文件夹/多文件批量入库进度监控台 + `ocr_review_queue` 异常页 `1:1` 左右版式回拼抽检与文档管理<br>**C2.** 面板 2：承接跨宿主深链的离线 `pdf.js` 原件定位高亮阅读器与双模原地热修抽屉<br>**C3.** 面板 3 & 4：极简企业背景切换、书签式双层笔记与变动轻提醒、分包脱敏导出与临时沙盒清理 UI | `npm run typecheck && npx vitest run` |
+| **Track C**<br>本地 Web 工作台 | `packages/track_c_web_workbench/` | `contracts/ts/` | **C1.** 面板 1：文件夹/多文件批量入库进度监控台 + `quality_alerts` 异常页 `1:1` 左右版式回拼抽检与文档管理<br>**C2.** 面板 2：承接跨宿主深链的离线 `pdf.js` 原件定位高亮阅读器与双模原地热修抽屉<br>**C3.** 面板 3 & 4：极简企业背景切换、书签式双层笔记与变动轻提醒、分包脱敏导出与临时沙盒清理 UI | `npm run typecheck && npx vitest run` |
 
 ---
 
@@ -75,7 +75,7 @@ D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini\RAG-8\
 ## 2. 本项目不可违背的业务红线（v2.1 Domain Invariants）
 - **零自带数据与单永久库**：系统为纯工具，不硬编码任何预置数据包或 `Delta Pack` 双仓逻辑。
 - **分体裁机械适配 + 卡片/探针双层落库（零大模型改写）**：入库严禁调用大模型重写原文；按可插拔机械适配器（一期锁定国标、法律法规、SDS 三类框架 + 保底通用通道，其余体裁待主骨架完成后再拓展）落库为“完整语义卡片 + 细粒度检索探针”双层，并共用单一后端向量与重排打分标尺。
-- **万级批量静默入库 + OCR 质量分流**：批量入库绝不逐份阻塞等待人工确认；依托 OCR 质量探针自动放行正常文档，仅将低置信度异常页推入 `ocr_review_queue` 供事后抽检。
+- **万级批量静默入库 + OCR 质量分流**：批量入库绝不逐份阻塞等待人工确认；依托 OCR 质量探针自动放行正常文档，仅将低置信度异常页推入 `quality_alerts` 异常抽检队列供事后抽检。
 - **人机权限物理分家**：暴露给任意外部 Agent 的 MCP 工具对永久库 `kb_store` 严格只读，严禁提供任何由 Agent 写入永久文档的接口；聊天待审草稿只准进带 TTL 销毁的 `ephemeral_sandbox`。
 - **不挑宿主与零过度硬编码**：不耦合任何单一聊天宿主私有 UI；不在底层写死建厂年份过滤器、特定国标公式计算器或特定单位封杀器，仅维护准确的条款级 `ACTIVE / SUPERSEDED` 状态与原件深链。
 - **三大隐私铁律**：`CORP_ACTIVE_RULE` 强制绑定企业 ID 防跨厂串味；个人通用备份包导出必须物理剔除企业私有制度与档案；联网补查建议词严禁夹带企业真名与草稿敏感参数。

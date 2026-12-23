@@ -1,0 +1,1458 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "RAG-8 Compliance Workbench API",
+    "version": "2.1.0"
+  },
+  "paths": {
+    "/api/v1/ingest/batch": {
+      "post": {
+        "tags": [
+          "RAG-8-Workbench"
+        ],
+        "summary": "Ingest Batch",
+        "operationId": "ingest_batch_api_v1_ingest_batch_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchIngestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestJobStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ingest/jobs/{job_id}": {
+      "get": {
+        "tags": [
+          "RAG-8-Workbench"
+        ],
+        "summary": "Ingest Job Status",
+        "operationId": "ingest_job_status_api_v1_ingest_jobs__job_id__get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestJobStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ocr-review/queue": {
+      "get": {
+        "tags": [
+          "RAG-8-Workbench"
+        ],
+        "summary": "Ocr Review List",
+        "operationId": "ocr_review_list_api_v1_ocr_review_queue_get",
+        "parameters": [
+          {
+            "name": "only_pending",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": true,
+              "title": "Only Pending"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/OcrAnomalyItem"
+                  },
+                  "title": "Response Ocr Review List Api V1 Ocr Review Queue Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ocr-review/{alert_id}/reconstruct": {
+      "get": {
+        "tags": [
+          "RAG-8-Workbench"
+        ],
+        "summary": "Ocr Review Reconstruct",
+        "operationId": "ocr_review_reconstruct_api_v1_ocr_review__alert_id__reconstruct_get",
+        "parameters": [
+          {
+            "name": "alert_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Alert Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Ocr Review Reconstruct Api V1 Ocr Review  Alert Id  Reconstruct Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ocr-review/{alert_id}/resolve": {
+      "post": {
+        "tags": [
+          "RAG-8-Workbench"
+        ],
+        "summary": "Ocr Review Resolve",
+        "operationId": "ocr_review_resolve_api_v1_ocr_review__alert_id__resolve_post",
+        "parameters": [
+          {
+            "name": "alert_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Alert Id"
+            }
+          },
+          {
+            "name": "action",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "enum": [
+                "FIXED",
+                "IGNORED"
+              ],
+              "type": "string",
+              "title": "Action"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Ocr Review Resolve Api V1 Ocr Review  Alert Id  Resolve Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/docs": {
+      "get": {
+        "tags": [
+          "RAG-8-Workbench"
+        ],
+        "summary": "Docs List",
+        "operationId": "docs_list_api_v1_docs_get",
+        "parameters": [
+          {
+            "name": "enterprise_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Enterprise Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response Docs List Api V1 Docs Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/docs/{doc_id}": {
+      "delete": {
+        "tags": [
+          "RAG-8-Workbench"
+        ],
+        "summary": "Docs Delete",
+        "operationId": "docs_delete_api_v1_docs__doc_id__delete",
+        "parameters": [
+          {
+            "name": "doc_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Doc Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Docs Delete Api V1 Docs  Doc Id  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/reader/clause": {
+      "get": {
+        "tags": [
+          "RAG-8-Workbench"
+        ],
+        "summary": "Reader Clause",
+        "operationId": "reader_clause_api_v1_reader_clause_get",
+        "parameters": [
+          {
+            "name": "anchor_uri",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Anchor Uri"
+            }
+          },
+          {
+            "name": "clause_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Clause Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReaderLookupResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/reader/raw-pdf/{doc_id}": {
+      "get": {
+        "tags": [
+          "RAG-8-Workbench"
+        ],
+        "summary": "Reader Raw Pdf",
+        "operationId": "reader_raw_pdf_api_v1_reader_raw_pdf__doc_id__get",
+        "parameters": [
+          {
+            "name": "doc_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Doc Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/reader/hotfix": {
+      "post": {
+        "tags": [
+          "RAG-8-Workbench"
+        ],
+        "summary": "Reader Hotfix",
+        "operationId": "reader_hotfix_api_v1_reader_hotfix_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HotfixRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Reader Hotfix Api V1 Reader Hotfix Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/enterprises": {
+      "get": {
+        "tags": [
+          "RAG-8-Workbench"
+        ],
+        "summary": "Enterprises List",
+        "operationId": "enterprises_list_api_v1_enterprises_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array",
+                  "title": "Response Enterprises List Api V1 Enterprises Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "RAG-8-Workbench"
+        ],
+        "summary": "Enterprises Upsert",
+        "operationId": "enterprises_upsert_api_v1_enterprises_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnterpriseUpsertRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Enterprises Upsert Api V1 Enterprises Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/enterprises/{enterprise_id}/activate": {
+      "post": {
+        "tags": [
+          "RAG-8-Workbench"
+        ],
+        "summary": "Enterprises Activate",
+        "operationId": "enterprises_activate_api_v1_enterprises__enterprise_id__activate_post",
+        "parameters": [
+          {
+            "name": "enterprise_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Enterprise Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Enterprises Activate Api V1 Enterprises  Enterprise Id  Activate Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/notes": {
+      "get": {
+        "tags": [
+          "RAG-8-Workbench"
+        ],
+        "summary": "Notes List",
+        "operationId": "notes_list_api_v1_notes_get",
+        "parameters": [
+          {
+            "name": "enterprise_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Enterprise Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response Notes List Api V1 Notes Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "RAG-8-Workbench"
+        ],
+        "summary": "Notes Upsert",
+        "operationId": "notes_upsert_api_v1_notes_put",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BookmarkNoteUpsertRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Notes Upsert Api V1 Notes Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/backup/export": {
+      "post": {
+        "tags": [
+          "RAG-8-Workbench"
+        ],
+        "summary": "Backup Export",
+        "operationId": "backup_export_api_v1_backup_export_post",
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/BackupExportScope",
+              "default": "PERSONAL_GENERAL_ONLY"
+            }
+          },
+          {
+            "name": "enterprise_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Enterprise Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/sandbox/purge": {
+      "post": {
+        "tags": [
+          "RAG-8-Workbench"
+        ],
+        "summary": "Sandbox Purge",
+        "operationId": "sandbox_purge_api_v1_sandbox_purge_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Sandbox Purge Api V1 Sandbox Purge Post"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AuthorityTier": {
+        "type": "string",
+        "enum": [
+          "STATUTE_MANDATORY",
+          "CORP_BINDING",
+          "TECH_RECOMMENDED",
+          "PRACTICE_REFERENCE"
+        ],
+        "title": "AuthorityTier"
+      },
+      "BackupExportScope": {
+        "type": "string",
+        "enum": [
+          "PERSONAL_GENERAL_ONLY",
+          "WITH_ENTERPRISE_PRIVATE"
+        ],
+        "title": "BackupExportScope"
+      },
+      "BatchIngestRequest": {
+        "properties": {
+          "folder_or_file_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Folder Or File Paths"
+          },
+          "doc_role": {
+            "$ref": "#/components/schemas/DocRole",
+            "default": "EXTERNAL_NORM"
+          },
+          "adapter_hint": {
+            "$ref": "#/components/schemas/GenreAdapterId",
+            "default": "AUTO"
+          },
+          "authority_tier": {
+            "$ref": "#/components/schemas/AuthorityTier",
+            "default": "TECH_RECOMMENDED"
+          },
+          "enterprise_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enterprise Id"
+          },
+          "region_code": {
+            "type": "string",
+            "title": "Region Code",
+            "default": "CN"
+          },
+          "language_hint": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "zh",
+              "en"
+            ],
+            "title": "Language Hint",
+            "default": "auto"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "folder_or_file_paths"
+        ],
+        "title": "BatchIngestRequest"
+      },
+      "BookmarkNoteUpsertRequest": {
+        "properties": {
+          "note_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note Id"
+          },
+          "scope_type": {
+            "type": "string",
+            "enum": [
+              "ENTERPRISE_PRIVATE",
+              "PERSONAL_GENERAL"
+            ],
+            "title": "Scope Type",
+            "default": "ENTERPRISE_PRIVATE"
+          },
+          "enterprise_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enterprise Id"
+          },
+          "note_content": {
+            "type": "string",
+            "title": "Note Content"
+          },
+          "todo_status": {
+            "type": "string",
+            "enum": [
+              "NONE",
+              "OPEN_TODO",
+              "DONE"
+            ],
+            "title": "Todo Status",
+            "default": "NONE"
+          },
+          "bookmarked_uris": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Bookmarked Uris"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "note_content"
+        ],
+        "title": "BookmarkNoteUpsertRequest"
+      },
+      "DocRole": {
+        "type": "string",
+        "enum": [
+          "EXTERNAL_NORM",
+          "CORP_ACTIVE_RULE",
+          "HISTORICAL_ARCHIVE"
+        ],
+        "title": "DocRole"
+      },
+      "EnterpriseUpsertRequest": {
+        "properties": {
+          "enterprise_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enterprise Id"
+          },
+          "enterprise_name": {
+            "type": "string",
+            "title": "Enterprise Name"
+          },
+          "region_code": {
+            "type": "string",
+            "title": "Region Code"
+          },
+          "industry_tag": {
+            "type": "string",
+            "title": "Industry Tag",
+            "default": ""
+          },
+          "background_note": {
+            "type": "string",
+            "title": "Background Note",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "enterprise_name",
+          "region_code"
+        ],
+        "title": "EnterpriseUpsertRequest"
+      },
+      "EvidenceClauseHit": {
+        "properties": {
+          "extensions": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Extensions"
+          },
+          "citation_index": {
+            "type": "integer",
+            "title": "Citation Index"
+          },
+          "clause_id": {
+            "type": "string",
+            "title": "Clause Id"
+          },
+          "anchor_uri": {
+            "type": "string",
+            "title": "Anchor Uri"
+          },
+          "doc_id": {
+            "type": "string",
+            "title": "Doc Id"
+          },
+          "doc_title": {
+            "type": "string",
+            "title": "Doc Title"
+          },
+          "norm_std_code": {
+            "type": "string",
+            "title": "Norm Std Code",
+            "default": "UNKNOWN_STD"
+          },
+          "std_code_raw": {
+            "type": "string",
+            "title": "Std Code Raw",
+            "default": ""
+          },
+          "clause_path": {
+            "type": "string",
+            "title": "Clause Path",
+            "default": ""
+          },
+          "doc_role": {
+            "$ref": "#/components/schemas/DocRole",
+            "default": "EXTERNAL_NORM"
+          },
+          "genre_adapter": {
+            "$ref": "#/components/schemas/GenreAdapterId",
+            "default": "GENERIC_FALLBACK"
+          },
+          "language": {
+            "type": "string",
+            "title": "Language",
+            "default": "zh"
+          },
+          "validity_status": {
+            "$ref": "#/components/schemas/ValidityStatus",
+            "default": "ACTIVE"
+          },
+          "effective_from": {
+            "type": "integer",
+            "title": "Effective From",
+            "default": 0
+          },
+          "effective_to": {
+            "type": "integer",
+            "title": "Effective To",
+            "default": 9999999999
+          },
+          "replaced_by_anchor_uri": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replaced By Anchor Uri"
+          },
+          "status_note": {
+            "type": "string",
+            "title": "Status Note",
+            "default": ""
+          },
+          "deontic_level": {
+            "type": "integer",
+            "title": "Deontic Level",
+            "default": 0
+          },
+          "is_mandatory_bold": {
+            "type": "boolean",
+            "title": "Is Mandatory Bold",
+            "default": false
+          },
+          "body_text": {
+            "type": "string",
+            "title": "Body Text"
+          },
+          "explanation_text": {
+            "type": "string",
+            "title": "Explanation Text",
+            "default": ""
+          },
+          "cross_ref_uris": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Cross Ref Uris"
+          },
+          "figure_assets": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Figure Assets"
+          },
+          "attached_notes": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Attached Notes"
+          },
+          "locator_type": {
+            "type": "string",
+            "title": "Locator Type",
+            "default": "pdf_bbox"
+          },
+          "locator": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Locator"
+          },
+          "normative_digest": {
+            "type": "string",
+            "title": "Normative Digest",
+            "default": ""
+          },
+          "verification_state": {
+            "type": "string",
+            "title": "Verification State",
+            "default": "AUTO_PARSED"
+          },
+          "final_score": {
+            "type": "number",
+            "title": "Final Score",
+            "default": 0.0
+          },
+          "reader_deeplink_url": {
+            "type": "string",
+            "title": "Reader Deeplink Url"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "citation_index",
+          "clause_id",
+          "anchor_uri",
+          "doc_id",
+          "doc_title",
+          "body_text",
+          "reader_deeplink_url"
+        ],
+        "title": "EvidenceClauseHit",
+        "description": "Compatible superset of RAG-Retrieval `SearchHit` with deep-link & validity metadata."
+      },
+      "GenreAdapterId": {
+        "type": "string",
+        "enum": [
+          "AUTO",
+          "NAT_STANDARD",
+          "STATUTE_LAW",
+          "SDS_16SEC",
+          "GENERIC_FALLBACK"
+        ],
+        "title": "GenreAdapterId",
+        "description": "Phase 1 locked 3+1 mechanical adapters; open for future plug-in registration."
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "HotfixRequest": {
+        "properties": {
+          "clause_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clause Id"
+          },
+          "anchor_uri": {
+            "type": "string",
+            "title": "Anchor Uri"
+          },
+          "op_type": {
+            "type": "string",
+            "enum": [
+              "TEXT_FIX",
+              "IMAGE_TO_TEXT"
+            ],
+            "title": "Op Type",
+            "default": "TEXT_FIX"
+          },
+          "patched_text": {
+            "type": "string",
+            "title": "Patched Text"
+          },
+          "crop_bbox": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "title": "Crop Bbox"
+          },
+          "operator_note": {
+            "type": "string",
+            "title": "Operator Note",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "anchor_uri",
+          "patched_text"
+        ],
+        "title": "HotfixRequest",
+        "description": "Compatible with omega-ir / RAG-Retrieval `override_ops` record_override payload."
+      },
+      "IngestJobStatus": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "total_files": {
+            "type": "integer",
+            "title": "Total Files"
+          },
+          "auto_passed_files": {
+            "type": "integer",
+            "title": "Auto Passed Files"
+          },
+          "low_conf_warn_files": {
+            "type": "integer",
+            "title": "Low Conf Warn Files"
+          },
+          "failed_files": {
+            "type": "integer",
+            "title": "Failed Files"
+          },
+          "peak_gpu_memory_mb": {
+            "type": "number",
+            "title": "Peak Gpu Memory Mb",
+            "default": 0.0
+          },
+          "total_elapsed_ms": {
+            "type": "integer",
+            "title": "Total Elapsed Ms",
+            "default": 0
+          },
+          "job_status": {
+            "type": "string",
+            "enum": [
+              "RUNNING",
+              "COMPLETED",
+              "FAILED"
+            ],
+            "title": "Job Status"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "job_id",
+          "total_files",
+          "auto_passed_files",
+          "low_conf_warn_files",
+          "failed_files",
+          "job_status"
+        ],
+        "title": "IngestJobStatus"
+      },
+      "OcrAnomalyItem": {
+        "properties": {
+          "extensions": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Extensions"
+          },
+          "alert_id": {
+            "type": "string",
+            "title": "Alert Id"
+          },
+          "doc_id": {
+            "type": "string",
+            "title": "Doc Id"
+          },
+          "doc_title": {
+            "type": "string",
+            "title": "Doc Title",
+            "default": ""
+          },
+          "owner_clause_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Clause Id"
+          },
+          "owner_table_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Table Id"
+          },
+          "page_no": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Page No",
+            "default": 1
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "suspect_text": {
+            "type": "string",
+            "title": "Suspect Text",
+            "default": ""
+          },
+          "confidence_score": {
+            "type": "number",
+            "title": "Confidence Score",
+            "default": 0.0
+          },
+          "severity_score": {
+            "type": "number",
+            "title": "Severity Score",
+            "default": 0.5
+          },
+          "diagnostic_detail": {
+            "type": "string",
+            "title": "Diagnostic Detail",
+            "default": ""
+          },
+          "bbox": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "title": "Bbox"
+          },
+          "raw_crop_image_rel_path": {
+            "type": "string",
+            "title": "Raw Crop Image Rel Path",
+            "default": ""
+          },
+          "review_status": {
+            "type": "string",
+            "enum": [
+              "PENDING",
+              "FIXED",
+              "IGNORED"
+            ],
+            "title": "Review Status",
+            "default": "PENDING"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "alert_id",
+          "doc_id",
+          "reason"
+        ],
+        "title": "OcrAnomalyItem",
+        "description": "Compatible superset of omega-ir `QualityAlert` + review workflow fields."
+      },
+      "ReaderLookupResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "OK",
+              "SOURCE_REMOVED_BY_USER"
+            ],
+            "title": "Status"
+          },
+          "friendly_message": {
+            "type": "string",
+            "title": "Friendly Message",
+            "default": ""
+          },
+          "clause": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvidenceClauseHit"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "raw_pdf_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw Pdf Url"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "ReaderLookupResponse"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      },
+      "ValidityStatus": {
+        "type": "string",
+        "enum": [
+          "ACTIVE",
+          "SUPERSEDED"
+        ],
+        "title": "ValidityStatus"
+      }
+    }
+  }
+}
