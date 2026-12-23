@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import re
 import shutil
 import sqlite3
 import time
@@ -85,9 +86,22 @@ class BatchIngestEngine:
         if req.doc_role == DocRole.CORP_ACTIVE_RULE and not req.enterprise_id:
             raise ValueError("CORP_ACTIVE_RULE batch ingest MUST specify a non-null enterprise_id")
 
+        files = discover_ingest_files(req.folder_or_file_paths)
+        if req.replace_doc_id is not None:
+            rep_id = req.replace_doc_id.strip()
+            if not rep_id:
+                raise ValueError("replace_doc_id must not be blank when provided")
+            if len(files) != 1:
+                raise ValueError("replace_doc_id non-null only allows single-file ingest (exactly 1 file)")
+            with self.kb.lock:
+                old_doc = self.kb.conn.execute(
+                    "SELECT doc_id FROM documents WHERE doc_id = ?", (rep_id,)
+                ).fetchone()
+            if not old_doc:
+                raise KeyError(f"replace_doc_id not found: {rep_id}")
+
         now_ts = int(time.time())
         job_id = f"job_{uuid.uuid4().hex[:10]}"
-        files = discover_ingest_files(req.folder_or_file_paths)
 
         with self.kb.lock, self.kb.conn:
             self.kb.conn.execute(
@@ -214,6 +228,14 @@ class BatchIngestEngine:
         corpus_layer = str(handoff_doc.get("corpus_layer") or AUTHORITY_TO_CORPUS_LAYER[req.authority_tier])
         lang = req.language_hint if req.language_hint != "auto" else self._infer_lang(extracted.full_text)
         version_tag = str(handoff_doc.get("version_tag") or "v1")
+        if req.replace_doc_id and req.replace_doc_id.strip() != doc_id:
+            with self.kb.lock:
+                old_v = self.kb.conn.execute(
+                    "SELECT version_tag FROM documents WHERE doc_id = ?", (req.replace_doc_id.strip(),)
+                ).fetchone()
+            if old_v and str(old_v["version_tag"] or "v1") == version_tag:
+                m_ver = re.fullmatch(r"v(\d+)", version_tag)
+                version_tag = f"v{int(m_ver.group(1)) + 1}" if m_ver else f"{version_tag}_rev"
 
         src = NormalizedAdapterSource(
             doc_id=doc_id,
@@ -293,7 +315,57 @@ class BatchIngestEngine:
         if doc_subject.get("is_amendment"):
             self._apply_amendment_superseding(doc_record, cards)
 
+        # Explicit user replacement (RFC-C06): mark old replace_doc_id ACTIVE clauses SUPERSEDED & flag bookmark notes
+        if req.replace_doc_id:
+            self._apply_explicit_doc_replacement(req.replace_doc_id.strip(), doc_record, cards)
+
         return q_flag
+
+    def _apply_explicit_doc_replacement(
+        self,
+        old_doc_id: str,
+        new_doc: DocumentMetaRecord,
+        new_cards: list[CanonicalClauseCard],
+    ) -> None:
+        with self.kb.lock:
+            old_meta = self.kb.conn.execute(
+                "SELECT doc_id, title, norm_std_code FROM documents WHERE doc_id = ?", (old_doc_id,)
+            ).fetchone()
+            if not old_meta:
+                return
+            old_norm_code = str(old_meta["norm_std_code"] or "")
+            if old_doc_id == new_doc.doc_id:
+                with self.kb.conn:
+                    self.kb._flag_bookmark_notes_for_doc_change(
+                        [old_doc_id],
+                        norm_std_code=old_norm_code,
+                        hint=f"关联法源《{new_doc.title}》已上传新版替换",
+                    )
+                return
+            old_active_rows = self.kb.conn.execute(
+                "SELECT clause_id, clause_path FROM clauses WHERE doc_id = ? AND validity_status = 'ACTIVE'",
+                (old_doc_id,),
+            ).fetchall()
+
+        new_by_path = {c.clause_path: c.anchor_uri for c in new_cards}
+        fallback_uri = new_cards[0].anchor_uri if new_cards else None
+        for r in old_active_rows:
+            old_cid = str(r["clause_id"])
+            rep_uri = new_by_path.get(str(r["clause_path"])) or fallback_uri
+            self.kb.update_clause_validity_metadata_only(
+                old_cid,
+                validity_status=ValidityStatus.SUPERSEDED,
+                replaced_by_anchor_uri=rep_uri,
+                status_note=f"已被新版《{new_doc.title}》({new_doc.version_tag})替换",
+            )
+            self.lance.update_clause_status_scalar_only(old_cid, ValidityStatus.SUPERSEDED.value)
+
+        with self.kb.lock, self.kb.conn:
+            self.kb._flag_bookmark_notes_for_doc_change(
+                [old_doc_id],
+                norm_std_code=old_norm_code,
+                hint=f"关联法源《{old_meta['title']}》已被新版《{new_doc.title}》替换",
+            )
 
     def _apply_amendment_superseding(self, amd_doc: DocumentMetaRecord, amd_cards: list[CanonicalClauseCard]) -> None:
         std_fam, _ = split_std_family_safe(amd_doc.std_code_raw or amd_doc.norm_std_code)

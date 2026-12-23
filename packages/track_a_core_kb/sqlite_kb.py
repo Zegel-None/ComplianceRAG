@@ -39,6 +39,42 @@ class SqliteKbStore:
             self.conn.execute("PRAGMA busy_timeout = 15000;")
             self.conn.execute("PRAGMA foreign_keys = ON;")
             self.conn.executescript(_SCHEMA_KB_PATH.read_text(encoding="utf-8"))
+            self._migrate_existing_schema()
+
+    def _migrate_existing_schema(self) -> None:
+        """Idempotent additive v2.2 DDL migration for pre-existing v2.1 kb_store.db files."""
+        doc_cols = {str(r["name"]) for r in self.conn.execute("PRAGMA table_info(documents)").fetchall()}
+        if doc_cols and "is_enabled" not in doc_cols:
+            self.conn.execute(
+                "ALTER TABLE documents ADD COLUMN is_enabled INTEGER NOT NULL DEFAULT 1 CHECK (is_enabled IN (0, 1))"
+            )
+        clause_cols = {str(r["name"]) for r in self.conn.execute("PRAGMA table_info(clauses)").fetchall()}
+        if clause_cols and "is_muted" not in clause_cols:
+            self.conn.execute(
+                "ALTER TABLE clauses ADD COLUMN is_muted INTEGER NOT NULL DEFAULT 0 CHECK (is_muted IN (0, 1))"
+            )
+        cit_info = {str(r["name"]): r for r in self.conn.execute("PRAGMA table_info(citations)").fetchall()}
+        if "dst_clause_path" in cit_info and (
+            int(cit_info["dst_clause_path"]["notnull"]) == 0
+            or cit_info["dst_clause_path"]["dflt_value"] is None
+        ):
+            with self.conn:
+                self.conn.execute(
+                    "CREATE TABLE citations_v22 ("
+                    "src_clause_id TEXT NOT NULL, "
+                    "dst_norm_code TEXT NOT NULL, "
+                    "dst_clause_path TEXT NOT NULL DEFAULT '', "
+                    "edge_type TEXT NOT NULL CHECK (length(trim(edge_type)) > 0), "
+                    "extensions_json TEXT NOT NULL DEFAULT '{}', "
+                    "PRIMARY KEY (src_clause_id, dst_norm_code, dst_clause_path, edge_type)"
+                    ") WITHOUT ROWID"
+                )
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO citations_v22 (src_clause_id, dst_norm_code, dst_clause_path, edge_type, extensions_json) "
+                    "SELECT src_clause_id, dst_norm_code, COALESCE(dst_clause_path, ''), edge_type, extensions_json FROM citations"
+                )
+                self.conn.execute("DROP TABLE citations")
+                self.conn.execute("ALTER TABLE citations_v22 RENAME TO citations")
 
     @property
     def lock(self) -> threading.RLock:
@@ -142,8 +178,8 @@ class SqliteKbStore:
                 "INSERT OR REPLACE INTO documents (doc_id, corpus_layer, norm_std_code, title, version_tag, "
                 "status, effective_from, effective_to, file_sha256, source_tier, canonical_url, updated_at, "
                 "extensions_json, std_code_raw, doc_role, enterprise_id, genre_adapter, doc_subject_meta_json, "
-                "authority_tier, language, region_code, source_file_path, ocr_quality_score, ingest_quality_flag) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "authority_tier, language, region_code, source_file_path, ocr_quality_score, ingest_quality_flag, is_enabled) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     doc.doc_id, doc.corpus_layer, doc.norm_std_code, doc.title, doc.version_tag,
                     doc.status, doc.effective_from, doc.effective_to, doc.file_sha256, doc.source_tier,
@@ -151,7 +187,7 @@ class SqliteKbStore:
                     doc.doc_role.value, doc.enterprise_id, doc.genre_adapter.value,
                     json.dumps(doc.doc_subject_meta, ensure_ascii=False), doc.authority_tier.value,
                     doc.language, doc.region_code, doc.source_file_path, doc.ocr_quality_score,
-                    doc.ingest_quality_flag.value,
+                    doc.ingest_quality_flag.value, int(bool(doc.is_enabled)),
                 ),
             )
             self.conn.execute(
@@ -172,15 +208,15 @@ class SqliteKbStore:
                     "INSERT INTO clauses (clause_id, doc_id, anchor_uri, clause_path, parent_clause_id, title, "
                     "body_text, deontic_level, is_mandatory_bold, locator_type, locator_json, normative_digest, "
                     "verification_state, node_kind, rich_content, extensions_json, chapter_crumb, validity_status, "
-                    "effective_from, effective_to, replaced_by_anchor_uri, status_note, explanation_text, meta_hash) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "effective_from, effective_to, replaced_by_anchor_uri, status_note, explanation_text, meta_hash, is_muted) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         c.clause_id, c.doc_id, c.anchor_uri, c.clause_path, c.parent_clause_id, c.title,
                         c.body_text, int(c.deontic_level), int(bool(c.is_mandatory_bold)), c.locator_type,
                         json.dumps(c.locator, ensure_ascii=False), c.normative_digest, c.verification_state,
                         c.node_kind, c.rich_content, json.dumps(c.extensions, ensure_ascii=False),
                         c.chapter_crumb, c.validity_status.value, int(c.effective_from), int(c.effective_to),
-                        c.replaced_by_anchor_uri, c.status_note, c.explanation_text, m_hash,
+                        c.replaced_by_anchor_uri, c.status_note, c.explanation_text, m_hash, int(bool(c.is_muted)),
                     ),
                 )
                 self.conn.execute(
@@ -196,7 +232,7 @@ class SqliteKbStore:
                     "INSERT OR REPLACE INTO citations (src_clause_id, dst_norm_code, dst_clause_path, edge_type, extensions_json) "
                     "VALUES (?, ?, ?, ?, ?)",
                     (
-                        cit["src_clause_id"], cit["dst_norm_code"], cit.get("dst_clause_path", ""),
+                        cit["src_clause_id"], cit["dst_norm_code"], str(cit.get("dst_clause_path") or ""),
                         cit.get("edge_type", "CROSS_REF"), json.dumps(cit.get("extensions", {}), ensure_ascii=False),
                     ),
                 )
@@ -291,6 +327,35 @@ class SqliteKbStore:
                 )
             return str(row["normative_digest"]), new_meta
 
+    def set_document_enabled(self, doc_id: str, *, is_enabled: bool) -> dict[str, Any]:
+        now_ts = int(time.time())
+        with self.lock:
+            row = self.conn.execute("SELECT doc_id FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
+            if not row:
+                raise KeyError(f"doc_id not found: {doc_id}")
+            with self.conn:
+                self.conn.execute(
+                    "UPDATE documents SET is_enabled = ?, updated_at = ? WHERE doc_id = ?",
+                    (1 if is_enabled else 0, now_ts, doc_id),
+                )
+            updated = self.conn.execute("SELECT * FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
+            out = dict(updated)
+            out["is_enabled"] = bool(out.get("is_enabled", 1))
+            return out
+
+    def set_clause_muted(self, clause_id: str, *, is_muted: bool) -> dict[str, Any]:
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT clause_id, doc_id FROM clauses WHERE clause_id = ? OR anchor_uri = ? LIMIT 1",
+                (clause_id, clause_id),
+            ).fetchone()
+            if not row:
+                raise KeyError(f"clause_id not found: {clause_id}")
+            cid = str(row["clause_id"])
+            with self.conn:
+                self.conn.execute("UPDATE clauses SET is_muted = ? WHERE clause_id = ?", (1 if is_muted else 0, cid))
+            return {"clause_id": cid, "doc_id": str(row["doc_id"]), "is_muted": bool(is_muted)}
+
     def delete_document_with_tombstone(self, doc_id: str) -> dict[str, Any]:
         """Physically remove document while recording tombstone & preserving bookmark_notes (BM-07)."""
         with self.lock:
@@ -332,6 +397,7 @@ class SqliteKbStore:
         note_id: str | None = None,
         todo_status: str = "NONE",
         bookmarked_uris: list[str] | None = None,
+        ack_change_alert: bool = False,
     ) -> dict[str, Any]:
         if scope_type == "ENTERPRISE_PRIVATE" and not enterprise_id:
             raise ValueError("ENTERPRISE_PRIVATE bookmark note MUST specify enterprise_id")
@@ -339,11 +405,21 @@ class SqliteKbStore:
         now_ts = int(time.time())
         uris_json = json.dumps(bookmarked_uris or [], ensure_ascii=False)
         with self.lock:
+            prev = (
+                self.conn.execute(
+                    "SELECT has_doc_change_alert, change_alert_hint FROM bookmark_notes WHERE note_id = ?",
+                    (nid,),
+                ).fetchone()
+                if note_id
+                else None
+            )
+            has_alert = 0 if (ack_change_alert or prev is None) else int(prev["has_doc_change_alert"] or 0)
+            alert_hint = "" if (ack_change_alert or prev is None) else str(prev["change_alert_hint"] or "")
             with self.conn:
                 self.conn.execute(
                     "INSERT OR REPLACE INTO bookmark_notes (note_id, scope_type, enterprise_id, note_content, "
                     "todo_status, bookmarked_uris_json, has_doc_change_alert, change_alert_hint, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, 0, '', ?)",
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         nid,
                         scope_type,
@@ -351,12 +427,15 @@ class SqliteKbStore:
                         note_content,
                         todo_status,
                         uris_json,
+                        has_alert,
+                        alert_hint,
                         now_ts,
                     ),
                 )
             row = self.conn.execute("SELECT * FROM bookmark_notes WHERE note_id = ?", (nid,)).fetchone()
             out = dict(row)
             out["bookmarked_uris"] = json.loads(str(out.get("bookmarked_uris_json") or "[]"))
+            out["has_doc_change_alert"] = bool(out.get("has_doc_change_alert", 0))
             return out
 
     def list_bookmark_notes(self, enterprise_id: str | None = None) -> list[dict[str, Any]]:
@@ -367,7 +446,11 @@ class SqliteKbStore:
                 (enterprise_id,),
             ).fetchall()
             return [
-                {**dict(r), "bookmarked_uris": json.loads(str(r["bookmarked_uris_json"] or "[]"))}
+                {
+                    **dict(r),
+                    "bookmarked_uris": json.loads(str(r["bookmarked_uris_json"] or "[]")),
+                    "has_doc_change_alert": bool(r["has_doc_change_alert"]),
+                }
                 for r in rows
             ]
 

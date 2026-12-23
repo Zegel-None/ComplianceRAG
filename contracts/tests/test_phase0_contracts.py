@@ -229,7 +229,22 @@ def test_fastapi_mock_server_and_openapi_contract() -> None:
     r_removed = c.get("/api/v1/reader/clause", params={"clause_id": cid})
     assert r_removed.status_code == 200 and r_removed.json()["status"] == "SOURCE_REMOVED_BY_USER"
 
-    # Backup export + sandbox purge
+    # Backup export + restore (raw zip & multipart) + sandbox status/purge + host pick-paths + v2.2 new routes
     r_zip = c.post("/api/v1/backup/export?scope=PERSONAL_GENERAL_ONLY")
     assert r_zip.status_code == 200 and r_zip.headers["content-type"] == "application/zip"
+    r_res = c.post("/api/v1/backup/restore", content=r_zip.content, headers={"content-type": "application/zip"})
+    assert r_res.status_code == 200 and r_res.json()["restored"] is True
+    r_res_mp = c.post(
+        "/api/v1/backup/restore",
+        files={"file": ("backup.zip", r_zip.content, "application/zip")},
+    )
+    assert r_res_mp.status_code == 200 and r_res_mp.json()["restored"] is True
+
+    assert c.get("/api/v1/ocr-review/alert-01/crop.png").headers["content-type"] == "image/png"
+    assert c.get("/api/v1/reader/artifacts/doc_gb50016_2014::cl_3_4_1::fig_0").status_code == 200
+    assert c.get("/api/v1/reader/artifacts/missing_art").status_code == 404
+    assert c.patch("/api/v1/docs/doc_corp_hotwork", json={"is_enabled": False}).json()["is_enabled"] is False
+    assert c.patch(f"/api/v1/clauses/{cid}/mute", json={"is_muted": True}).json()["is_muted"] is True
+    assert c.post("/api/v1/host/pick-paths", json={"mode": "folder"}).json()["supported"] is False
+    assert c.get("/api/v1/sandbox/status").json()["ttl_seconds"] == 86400
     assert c.post("/api/v1/sandbox/purge").status_code == 200

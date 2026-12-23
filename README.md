@@ -5,7 +5,7 @@
 | 入口 | 地址 | 说明 |
 |---|---|---|
 | Web 工作台（Track C） | `http://127.0.0.1:18765/workbench/` | 入库与 OCR 抽检 / 深链阅读与热修 / 企业与笔记 / 备份与沙盒 |
-| 工作台 API（Track A） | `http://127.0.0.1:18765/api/v1/*` | 17 个契约路由（`contracts/api/routes_stub.py`），文档：`/api/docs` |
+| 工作台 API（Track A） | `http://127.0.0.1:18765/api/v1/*` | 24 个契约路由（`contracts/api/routes_stub.py` v2.2），文档：`/api/docs` |
 | 通用 MCP（Track B） | `POST http://127.0.0.1:18765/mcp` 或 stdio | 6 个工具，**对 `kb_store.db` 物理只读** |
 | 健康检查 | `/healthz` | |
 
@@ -36,6 +36,7 @@ cd packages\track_c_web_workbench; npm ci; npm run build; cd ..\..
 | `RAG8_WORKBENCH_DIST` | `packages/track_c_web_workbench/dist` | 工作台静态产物 |
 | `RAG8_SANDBOX_TTL_SECONDS` | `86400` | 临时审稿草稿 TTL |
 | `RAG8_SANDBOX_SWEEP_SECONDS` | `300` | 后台 TTL 清扫周期 |
+| `RAG8_INGEST_SYNC_WAIT_MS` | `2500` | 后台批量入库首次请求优雅等待窗口（超时立即返回 `RUNNING` 后台继续） |
 | `RAG8_ALLOWED_ORIGINS` | 空 | 额外允许的浏览器 Origin（逗号分隔）；默认仅本服务与 Vite dev `:5173` |
 | `RAG8_EMBED_URL` / `RAG8_RERANK_URL` | 空 | 可选外部向量/重排服务；为空走离线内置标尺（Track A） |
 

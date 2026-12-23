@@ -68,6 +68,32 @@ class EphemeralSandboxStore:
         with self.lock:
             self._conn.close()
 
+    def get_status(self) -> dict[str, Any]:
+        """Read-only active sandbox session/doc/slice counters & nearest expiry timestamp (zero VACUUM)."""
+        now_ts = self.now()
+        with self.lock:
+            doc_agg = self._conn.execute(
+                "SELECT COUNT(DISTINCT session_id) AS session_count, "
+                "COUNT(*) AS doc_count, "
+                "MIN(expires_at) AS nearest_expire_ts "
+                "FROM ephemeral_docs WHERE expires_at > ?",
+                (now_ts,),
+            ).fetchone()
+            slice_row = self._conn.execute(
+                "SELECT COUNT(*) AS slice_count FROM ephemeral_slices s "
+                "JOIN ephemeral_docs d ON s.ephemeral_doc_id = d.ephemeral_doc_id "
+                "WHERE d.expires_at > ?",
+                (now_ts,),
+            ).fetchone()
+        doc_count = int(doc_agg["doc_count"] or 0) if doc_agg else 0
+        return {
+            "session_count": int(doc_agg["session_count"] or 0) if doc_agg else 0,
+            "doc_count": doc_count,
+            "slice_count": int(slice_row["slice_count"] or 0) if slice_row else 0,
+            "nearest_expire_ts": int(doc_agg["nearest_expire_ts"]) if (doc_agg and doc_count > 0 and doc_agg["nearest_expire_ts"] is not None) else None,
+            "ttl_seconds": self.default_ttl_seconds,
+        }
+
     def purge_expired_or_all(self, force_all: bool = False) -> int:
         """Physically erase expired (or all) draft docs, slices, and cascaded ledgers."""
         with self.lock:

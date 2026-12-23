@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS documents (
     source_file_path TEXT NOT NULL DEFAULT '',
     ocr_quality_score REAL NOT NULL DEFAULT 1.0,
     ingest_quality_flag TEXT NOT NULL DEFAULT 'AUTO_PASSED' CHECK (ingest_quality_flag IN ('AUTO_PASSED','LOW_CONFIDENCE_WARN')),
+    is_enabled INTEGER NOT NULL DEFAULT 1 CHECK (is_enabled IN (0, 1)),
     CHECK (doc_role != 'CORP_ACTIVE_RULE' OR enterprise_id IS NOT NULL)
 );
 CREATE INDEX IF NOT EXISTS idx_docs_norm_code ON documents(norm_std_code, status);
@@ -100,7 +101,8 @@ CREATE TABLE IF NOT EXISTS clauses (
     replaced_by_anchor_uri TEXT,
     status_note TEXT NOT NULL DEFAULT '',
     explanation_text TEXT NOT NULL DEFAULT '',
-    meta_hash TEXT NOT NULL DEFAULT ''
+    meta_hash TEXT NOT NULL DEFAULT '',
+    is_muted INTEGER NOT NULL DEFAULT 0 CHECK (is_muted IN (0, 1))
 );
 CREATE INDEX IF NOT EXISTS idx_clauses_doc_path ON clauses(doc_id, clause_path);
 CREATE INDEX IF NOT EXISTS idx_clauses_validity ON clauses(doc_id, validity_status);
@@ -145,7 +147,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS probes_fts_trigram USING fts5(
 CREATE TABLE IF NOT EXISTS citations (
     src_clause_id TEXT NOT NULL,
     dst_norm_code TEXT NOT NULL,
-    dst_clause_path TEXT,
+    dst_clause_path TEXT NOT NULL DEFAULT '',
     edge_type TEXT NOT NULL CHECK (length(trim(edge_type)) > 0),
     extensions_json TEXT NOT NULL DEFAULT '{}',
     PRIMARY KEY (src_clause_id, dst_norm_code, dst_clause_path, edge_type)

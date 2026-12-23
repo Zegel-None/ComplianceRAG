@@ -29,7 +29,7 @@ def test_all_contract_routes_are_mounted(rag8: Rag8Client) -> None:
     contract_ops = {(m.upper(), p) for p, ms in spec["paths"].items() for m in ms}
     live = rag8.http.get("/api/openapi.json").json()
     mounted = {(m.upper(), p) for p, ms in live["paths"].items() if p.startswith("/api/v1/") for m in ms}
-    assert len(contract_ops) == 17
+    assert len(contract_ops) == 24
     assert contract_ops == mounted
 
 

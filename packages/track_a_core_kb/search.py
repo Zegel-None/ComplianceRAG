@@ -122,6 +122,10 @@ class HybridKbSearchEngine:
             doc_ent = r["enterprise_id"]
             val_status = str(r["validity_status"])
 
+            # 0) v2.2 Document enable/disable toggle (RFC-C01) & per-clause noise mute (拷问 49)
+            if not bool(r.get("is_enabled", 1)) or bool(r.get("is_muted", 0)):
+                continue
+
             # 1) Strict enterprise isolation (CORP_ACTIVE_RULE & private docs never cross enterprise_id)
             if (doc_ent is not None or doc_role == DocRole.CORP_ACTIVE_RULE.value) and (
                 not eff_ent_id or str(doc_ent) != eff_ent_id
@@ -229,7 +233,7 @@ class HybridKbSearchEngine:
     def _check_has_intl_stds(self) -> bool:
         with self.kb.lock:
             rows = self.kb.conn.execute(
-                "SELECT region_code, language, norm_std_code FROM documents LIMIT 500"
+                "SELECT region_code, language, norm_std_code FROM documents WHERE is_enabled = 1 LIMIT 500"
             ).fetchall()
         return any(is_international_doc(r["region_code"], r["language"], str(r["norm_std_code"])) for r in rows)
 
@@ -252,13 +256,15 @@ class HybridKbSearchEngine:
                     ph = ",".join("?" * len(clause_paths))
                     rows = self.kb.conn.execute(
                         f"SELECT c.clause_id, c.validity_status FROM clauses c JOIN documents d ON c.doc_id = d.doc_id "
-                        f"WHERE (d.norm_std_code = ? OR d.norm_std_code LIKE ?) AND c.clause_path IN ({ph})",
+                        f"WHERE d.is_enabled = 1 AND c.is_muted = 0 "
+                        f"AND (d.norm_std_code = ? OR d.norm_std_code LIKE ?) AND c.clause_path IN ({ph})",
                         (sc, f"{sc}%", *clause_paths),
                     ).fetchall()
                 else:
                     rows = self.kb.conn.execute(
                         "SELECT c.clause_id, c.validity_status FROM clauses c JOIN documents d ON c.doc_id = d.doc_id "
-                        "WHERE d.norm_std_code = ? OR d.norm_std_code LIKE ? LIMIT 25",
+                        "WHERE d.is_enabled = 1 AND c.is_muted = 0 "
+                        "AND (d.norm_std_code = ? OR d.norm_std_code LIKE ?) LIMIT 25",
                         (sc, f"{sc}%"),
                     ).fetchall()
                 has_active = any(str(r["validity_status"]) == "ACTIVE" for r in rows)
@@ -271,14 +277,17 @@ class HybridKbSearchEngine:
             if clause_paths and not std_codes:
                 ph = ",".join("?" * len(clause_paths))
                 for r in self.kb.conn.execute(
-                    f"SELECT clause_id FROM clauses WHERE clause_path IN ({ph}) LIMIT 30", clause_paths
+                    f"SELECT c.clause_id FROM clauses c JOIN documents d ON c.doc_id = d.doc_id "
+                    f"WHERE d.is_enabled = 1 AND c.is_muted = 0 AND c.clause_path IN ({ph}) LIMIT 30",
+                    clause_paths,
                 ).fetchall():
                     self._bump(score_map, str(r["clause_id"]), "exact", 0.8)
 
             for cas in cas_list:
                 for r in self.kb.conn.execute(
                     "SELECT c.clause_id FROM clauses c JOIN documents d ON c.doc_id = d.doc_id "
-                    "WHERE d.doc_subject_meta_json LIKE ? OR c.body_text LIKE ? LIMIT 30",
+                    "WHERE d.is_enabled = 1 AND c.is_muted = 0 "
+                    "AND (d.doc_subject_meta_json LIKE ? OR c.body_text LIKE ?) LIMIT 30",
                     (f"%{cas}%", f"%{cas}%"),
                 ).fetchall():
                     self._bump(score_map, str(r["clause_id"]), "exact", 0.95)
@@ -302,10 +311,14 @@ class HybridKbSearchEngine:
 
             short_terms = [t for t in tokens if len(t) >= 2][:10]
             if short_terms:
-                conds = " OR ".join("text_clean LIKE ?" for _ in short_terms)
+                conds = " OR ".join("p.text_clean LIKE ?" for _ in short_terms)
                 params = [f"%{t}%" for t in short_terms] + [limit]
                 for r in self.kb.conn.execute(
-                    f"SELECT clause_id, text_clean FROM search_probes WHERE {conds} LIMIT ?", params
+                    f"SELECT p.clause_id, p.text_clean FROM search_probes p "
+                    f"JOIN clauses c ON p.clause_id = c.clause_id "
+                    f"JOIN documents d ON p.doc_id = d.doc_id "
+                    f"WHERE d.is_enabled = 1 AND c.is_muted = 0 AND ({conds}) LIMIT ?",
+                    params,
                 ).fetchall():
                     txt_low = str(r["text_clean"]).lower()
                     hits = sum(1 for t in short_terms if t.lower() in txt_low)
@@ -331,7 +344,8 @@ class HybridKbSearchEngine:
         with self.kb.lock:
             rows = self.kb.conn.execute(
                 f"SELECT c.*, d.title AS doc_title, d.std_code_raw, d.norm_std_code, d.version_tag, "
-                f"d.doc_role, d.enterprise_id, d.genre_adapter, d.language, d.region_code, d.authority_tier "
+                f"d.doc_role, d.enterprise_id, d.genre_adapter, d.language, d.region_code, "
+                f"d.authority_tier, d.is_enabled "
                 f"FROM clauses c JOIN documents d ON c.doc_id = d.doc_id WHERE c.clause_id IN ({ph})",
                 clause_ids,
             ).fetchall()

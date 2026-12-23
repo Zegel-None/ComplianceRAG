@@ -119,7 +119,7 @@ def create_app(settings: IntegrationSettings | None = None) -> FastAPI:
 
     app = FastAPI(
         title="RAG-8 Integration Server",
-        version="2.1.0",
+        version="2.2.0",
         lifespan=lifespan,
         docs_url="/api/docs",
         openapi_url="/api/openapi.json",

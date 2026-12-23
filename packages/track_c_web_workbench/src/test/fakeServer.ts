@@ -52,6 +52,7 @@ export function createFakeServer() {
       doc_role: "EXTERNAL_NORM",
       genre_adapter: "NAT_STANDARD",
       enterprise_id: null,
+      is_enabled: true,
     },
     doc_corp_hotwork: {
       doc_id: "doc_corp_hotwork",
@@ -62,6 +63,7 @@ export function createFakeServer() {
       doc_role: "CORP_ACTIVE_RULE",
       genre_adapter: "GENERIC_FALLBACK",
       enterprise_id: "ent-a",
+      is_enabled: true,
     },
   };
   const removedDocs = new Set<string>();
@@ -114,12 +116,19 @@ export function createFakeServer() {
     };
     const jobId = seg(/^\/api\/v1\/ingest\/jobs\/([^/]+)$/);
     const reconstructId = seg(/^\/api\/v1\/ocr-review\/([^/]+)\/reconstruct$/);
+    const cropId = seg(/^\/api\/v1\/ocr-review\/([^/]+)\/crop\.png$/);
     const resolveId = seg(/^\/api\/v1\/ocr-review\/([^/]+)\/resolve$/);
     const docId = seg(/^\/api\/v1\/docs\/([^/]+)$/);
+    const muteClauseId = seg(/^\/api\/v1\/clauses\/([^/]+)\/mute$/);
+    const artifactId = seg(/^\/api\/v1\/reader\/artifacts\/([^/]+)$/);
     const activateId = seg(/^\/api\/v1\/enterprises\/([^/]+)\/activate$/);
+    if (method === "POST" && path === "/api/v1/host/pick-paths") {
+      return json({ supported: false, paths: [], reason: "FakeServer headless environment" });
+    }
     if (method === "POST" && path === "/api/v1/ingest/batch") {
-      const b = body as { folder_or_file_paths: string[]; doc_role?: string; enterprise_id?: string | null };
+      const b = body as { folder_or_file_paths: string[]; doc_role?: string; enterprise_id?: string | null; replace_doc_id?: string | null };
       if (b.doc_role === "CORP_ACTIVE_RULE" && !b.enterprise_id) return err(400, "CORP_ACTIVE_RULE 必须指定归属 enterprise_id");
+      if (b.replace_doc_id && b.folder_or_file_paths.length !== 1) return err(400, "replace_doc_id 非空时仅允许单文件入库");
       const job_id = nextId("job");
       const n = b.folder_or_file_paths.length;
       jobs[job_id] = { job_id, total_files: n, auto_passed_files: n, low_conf_warn_files: 0, failed_files: 0, job_status: "COMPLETED" };
@@ -136,7 +145,17 @@ export function createFakeServer() {
     if (method === "GET" && reconstructId !== null) {
       const a = anomalies[reconstructId];
       if (!a) return err(404, "alert_id not found");
-      return json({ item: a, raw_pdf_url: `/api/v1/reader/raw-pdf/${a.doc_id}`, overlays: [] });
+      return json({
+        item: a,
+        raw_pdf_url: `/api/v1/reader/raw-pdf/${a.doc_id}`,
+        crop_image_url: `/api/v1/ocr-review/${reconstructId}/crop.png`,
+        reconstructed_image_url: null,
+        overlays: [],
+      });
+    }
+    if (method === "GET" && cropId !== null) {
+      if (!anomalies[cropId]) return err(404, "alert_id not found");
+      return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), { status: 200, headers: { "Content-Type": "image/png" } });
     }
     if (method === "POST" && resolveId !== null) {
       const id = resolveId;
@@ -151,12 +170,29 @@ export function createFakeServer() {
       const ent = q.get("enterprise_id");
       return json(Object.values(docs).filter((d) => !ent || d.enterprise_id === null || d.enterprise_id === ent));
     }
+    if (method === "PATCH" && docId !== null) {
+      const d = docs[docId];
+      if (!d) return err(404, "doc_id not found");
+      const b = body as { is_enabled: boolean };
+      d.is_enabled = b.is_enabled;
+      return json(d);
+    }
     if (method === "DELETE" && docId !== null) {
       const id = docId;
       if (!docs[id]) return err(404, "doc_id not found");
       delete docs[id];
       removedDocs.add(id);
-      return json({ deleted_doc_id: id });
+      return json({ deleted: true, deleted_doc_id: id, tombstone_recorded: true });
+    }
+    if (method === "PATCH" && muteClauseId !== null) {
+      const c = clauses[muteClauseId];
+      if (!c) return err(404, "clause_id not found");
+      const b = body as { is_muted: boolean };
+      c.is_muted = b.is_muted;
+      return json({ clause_id: c.clause_id, doc_id: c.doc_id, is_muted: b.is_muted });
+    }
+    if (method === "GET" && artifactId !== null) {
+      return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), { status: 200, headers: { "Content-Type": "image/png" } });
     }
     if (method === "GET" && path === "/api/v1/reader/clause") {
       const key = q.get("anchor_uri") || q.get("clause_id");
@@ -213,7 +249,13 @@ export function createFakeServer() {
         headers: { "Content-Type": "application/zip", "Content-Disposition": `attachment; filename="${name}"` },
       });
     }
-    if (method === "POST" && path === "/api/v1/sandbox/purge") return json({ purged: true });
+    if (method === "POST" && path === "/api/v1/backup/restore") {
+      return json({ restored: true, enterprises: 0, notes: 1, override_ops: 0, replayed_clauses: 0 });
+    }
+    if (method === "GET" && path === "/api/v1/sandbox/status") {
+      return json({ session_count: 0, doc_count: 0, slice_count: 0, nearest_expire_ts: null, ttl_seconds: 86400 });
+    }
+    if (method === "POST" && path === "/api/v1/sandbox/purge") return json({ purged: true, purged_docs: 0 });
     return err(404, "Not Found");
   }
 

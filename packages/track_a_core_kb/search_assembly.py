@@ -197,6 +197,7 @@ def assemble_evidence_hit(
             "page_no": pg,
             "bbox": loc.get("bbox", [0.1, 0.2, 0.9, 0.7]),
             "rel_path": str(r["rel_path"] or ""),
+            "artifact_url": f"/api/v1/reader/artifacts/{r['artifact_id']}",
             "anchor_uri": fig_uri,
             "reader_deeplink_url": make_reader_deeplink(fig_uri, workbench_port),
         })
@@ -235,6 +236,7 @@ def assemble_evidence_hit(
         locator=locator,
         normative_digest=str(rec.get("normative_digest") or ""),
         verification_state=str(rec.get("verification_state") or "AUTO_PARSED"),
+        is_muted=bool(rec.get("is_muted") or 0),
         final_score=round(float(final_score), 4),
         reader_deeplink_url=make_reader_deeplink(anchor_uri, workbench_port),
     )

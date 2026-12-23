@@ -1,38 +1,50 @@
 import type {
   BackupExportScope,
   BackupFile,
+  BackupRestoreResponse,
   BatchIngestRequest,
   BookmarkNoteUpsertRequest,
-  DeleteDocResult,
+  ClauseMuteRequest,
+  ClauseMuteResponse,
+  DeleteDocResponse,
+  DocPatchRequest,
+  DocumentListItem,
   EnterpriseRecord,
   EnterpriseUpsertRequest,
+  HostPickPathsRequest,
+  HostPickPathsResponse,
   HotfixRequest,
-  HotfixResult,
+  HotfixResponse,
   IngestJobStatus,
-  KbDocRecord,
   NoteRecord,
   OcrAnomalyItem,
-  PurgeResult,
+  PurgeSandboxResponse,
   Rag8ApiEndpoints,
   ReaderLookupResponse,
-  ReconstructPreview,
-  ResolveResult,
+  ReconstructPreviewResponse,
+  ResolveAlertResponse,
+  SandboxStatusResponse,
 } from "./types";
 
 /**
- * Every client method is bound to exactly one `Rag8ApiEndpoints` key from the contract.
+ * Every client method is bound to exactly one `Rag8ApiEndpoints` key from the v2.2 contract (24 routes).
  * `satisfies` makes the compiler reject any path/method not present in contracts/ts/api_types.d.ts.
  */
 export const ENDPOINTS = {
   startBatchIngest: "POST /api/v1/ingest/batch",
   getIngestJob: "GET /api/v1/ingest/jobs/{job_id}",
+  pickHostPaths: "POST /api/v1/host/pick-paths",
   listOcrQueue: "GET /api/v1/ocr-review/queue",
   getReconstructPreview: "GET /api/v1/ocr-review/{alert_id}/reconstruct",
+  fetchOcrCropPng: "GET /api/v1/ocr-review/{alert_id}/crop.png",
   resolveOcrAnomaly: "POST /api/v1/ocr-review/{alert_id}/resolve",
   listDocs: "GET /api/v1/docs",
+  patchDoc: "PATCH /api/v1/docs/{doc_id}",
   deleteDoc: "DELETE /api/v1/docs/{doc_id}",
+  muteClause: "PATCH /api/v1/clauses/{clause_id}/mute",
   lookupClause: "GET /api/v1/reader/clause",
   fetchRawPdf: "GET /api/v1/reader/raw-pdf/{doc_id}",
+  fetchReaderArtifact: "GET /api/v1/reader/artifacts/{artifact_id}",
   applyHotfix: "POST /api/v1/reader/hotfix",
   listEnterprises: "GET /api/v1/enterprises",
   upsertEnterprise: "PUT /api/v1/enterprises",
@@ -40,6 +52,8 @@ export const ENDPOINTS = {
   listNotes: "GET /api/v1/notes",
   upsertNote: "PUT /api/v1/notes",
   exportBackup: "POST /api/v1/backup/export",
+  restoreBackup: "POST /api/v1/backup/restore",
+  getSandboxStatus: "GET /api/v1/sandbox/status",
   purgeSandbox: "POST /api/v1/sandbox/purge",
 } as const satisfies Record<string, keyof Rag8ApiEndpoints>;
 
@@ -51,6 +65,9 @@ interface RequestOptions {
   pathParams?: Record<string, string>;
   query?: Record<string, QueryValue>;
   body?: unknown;
+  rawBody?: BodyInit;
+  contentType?: string;
+  accept?: string;
   responseType?: "json" | "blob" | "arraybuffer";
 }
 
@@ -70,7 +87,6 @@ export class ApiError extends Error {
 function describeDetail(detail: unknown): string | null {
   if (typeof detail === "string") return detail;
   if (Array.isArray(detail)) {
-    // HTTPValidationError.detail: ValidationError[]
     const parts = detail.map((d) => {
       if (d && typeof d === "object" && "msg" in d) {
         const loc = Array.isArray((d as { loc?: unknown }).loc) ? (d as { loc: unknown[] }).loc.join(".") : "";
@@ -132,10 +148,16 @@ export function createApiClient(options: ApiClientOptions = {}) {
 
   async function request<T>(key: EndpointKey, opts: RequestOptions = {}): Promise<T> {
     const { method, url } = buildUrl(key, opts);
-    const init: RequestInit = { method, headers: { Accept: "application/json" } };
-    if (opts.body !== undefined) {
+    const headers: Record<string, string> = { Accept: opts.accept ?? "application/json" };
+    const init: RequestInit = { method, headers };
+    if (opts.rawBody !== undefined) {
+      init.body = opts.rawBody;
+      if (opts.contentType) {
+        headers["Content-Type"] = opts.contentType;
+      }
+    } else if (opts.body !== undefined) {
       init.body = JSON.stringify(opts.body);
-      init.headers = { ...init.headers, "Content-Type": "application/json" };
+      headers["Content-Type"] = "application/json";
     }
     let res: Response;
     try {
@@ -160,7 +182,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
   }
 
   return {
-    /** Resolve a server-relative URL (e.g. `raw_pdf_url`) against the configured base. */
+    /** Resolve a server-relative URL (e.g. `raw_pdf_url` or `crop_image_url`) against the configured base. */
     resolveUrl(path: string): string {
       return /^https?:\/\//.test(path) ? path : `${baseUrl}${path}`;
     },
@@ -171,20 +193,36 @@ export function createApiClient(options: ApiClientOptions = {}) {
     getIngestJob(jobId: string): Promise<IngestJobStatus> {
       return request(ENDPOINTS.getIngestJob, { pathParams: { job_id: jobId } });
     },
+    pickHostPaths(req: HostPickPathsRequest = {}): Promise<HostPickPathsResponse> {
+      return request(ENDPOINTS.pickHostPaths, { body: req });
+    },
     listOcrQueue(onlyPending = true): Promise<OcrAnomalyItem[]> {
       return request(ENDPOINTS.listOcrQueue, { query: { only_pending: onlyPending } });
     },
-    getReconstructPreview(alertId: string): Promise<ReconstructPreview> {
+    getReconstructPreview(alertId: string): Promise<ReconstructPreviewResponse> {
       return request(ENDPOINTS.getReconstructPreview, { pathParams: { alert_id: alertId } });
     },
-    resolveOcrAnomaly(alertId: string, action: "FIXED" | "IGNORED"): Promise<ResolveResult> {
+    fetchOcrCropPng(alertId: string): Promise<Blob> {
+      return request(ENDPOINTS.fetchOcrCropPng, {
+        pathParams: { alert_id: alertId },
+        accept: "image/png",
+        responseType: "blob",
+      });
+    },
+    resolveOcrAnomaly(alertId: string, action: "FIXED" | "IGNORED"): Promise<ResolveAlertResponse> {
       return request(ENDPOINTS.resolveOcrAnomaly, { pathParams: { alert_id: alertId }, query: { action } });
     },
-    listDocs(enterpriseId?: string | null): Promise<KbDocRecord[]> {
+    listDocs(enterpriseId?: string | null): Promise<DocumentListItem[]> {
       return request(ENDPOINTS.listDocs, { query: { enterprise_id: enterpriseId } });
     },
-    deleteDoc(docId: string): Promise<DeleteDocResult> {
+    patchDoc(docId: string, req: DocPatchRequest): Promise<DocumentListItem> {
+      return request(ENDPOINTS.patchDoc, { pathParams: { doc_id: docId }, body: req });
+    },
+    deleteDoc(docId: string): Promise<DeleteDocResponse> {
       return request(ENDPOINTS.deleteDoc, { pathParams: { doc_id: docId } });
+    },
+    muteClause(clauseId: string, req: ClauseMuteRequest): Promise<ClauseMuteResponse> {
+      return request(ENDPOINTS.muteClause, { pathParams: { clause_id: clauseId }, body: req });
     },
     lookupClause(key: { anchor_uri?: string | null; clause_id?: string | null }): Promise<ReaderLookupResponse> {
       if (!key.anchor_uri && !key.clause_id) {
@@ -193,9 +231,20 @@ export function createApiClient(options: ApiClientOptions = {}) {
       return request(ENDPOINTS.lookupClause, { query: { anchor_uri: key.anchor_uri, clause_id: key.clause_id } });
     },
     fetchRawPdf(docId: string): Promise<ArrayBuffer> {
-      return request(ENDPOINTS.fetchRawPdf, { pathParams: { doc_id: docId }, responseType: "arraybuffer" });
+      return request(ENDPOINTS.fetchRawPdf, {
+        pathParams: { doc_id: docId },
+        accept: "application/pdf",
+        responseType: "arraybuffer",
+      });
     },
-    applyHotfix(req: HotfixRequest): Promise<HotfixResult> {
+    fetchReaderArtifact(artifactId: string): Promise<Blob> {
+      return request(ENDPOINTS.fetchReaderArtifact, {
+        pathParams: { artifact_id: artifactId },
+        accept: "*/*",
+        responseType: "blob",
+      });
+    },
+    applyHotfix(req: HotfixRequest): Promise<HotfixResponse> {
       return request(ENDPOINTS.applyHotfix, { body: req });
     },
     listEnterprises(): Promise<EnterpriseRecord[]> {
@@ -241,7 +290,23 @@ export function createApiClient(options: ApiClientOptions = {}) {
       const filename = parseContentDispositionFilename(res.headers.get("Content-Disposition")) ?? fallback;
       return { filename, blob: await res.blob() };
     },
-    purgeSandbox(): Promise<PurgeResult> {
+    restoreBackup(archive: Blob | ArrayBuffer | Uint8Array | FormData): Promise<BackupRestoreResponse> {
+      if (archive instanceof FormData) {
+        return request(ENDPOINTS.restoreBackup, { rawBody: archive });
+      }
+      const bodyBytes: BodyInit =
+        archive instanceof Uint8Array
+          ? new Blob([new Uint8Array(archive)], { type: "application/zip" })
+          : (archive as BodyInit);
+      return request(ENDPOINTS.restoreBackup, {
+        rawBody: bodyBytes,
+        contentType: "application/zip",
+      });
+    },
+    getSandboxStatus(): Promise<SandboxStatusResponse> {
+      return request(ENDPOINTS.getSandboxStatus);
+    },
+    purgeSandbox(): Promise<PurgeSandboxResponse> {
       return request(ENDPOINTS.purgeSandbox);
     },
   };

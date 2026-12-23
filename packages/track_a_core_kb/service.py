@@ -6,10 +6,13 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import json
+import mimetypes
 import os
 import pathlib
+import re
 import shutil
 import threading
+import zipfile
 from typing import Any, Literal
 
 from contracts.api.routes_stub import (
@@ -38,6 +41,11 @@ from .sqlite_kb import SqliteKbStore
 _FALLBACK_PDF_BYTES = (
     b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
     b"2 0 obj<</Type/Pages/Kids[]/Count 0>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF"
+)
+_FALLBACK_PNG_BYTES = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
+    b"\x00\x00\x03\x01\x01\x00\xc9\xfe\x92\xef\x00\x00\x00\x00IEND\xaeB`\x82"
 )
 
 
@@ -181,8 +189,11 @@ class CoreKbService:
     # --- Lifecycle, Restore, & Workbench integration methods ---
 
     async def restore_backup(self, zip_bytes: bytes) -> dict[str, int]:
-        with self.kb.lock:
-            counts = restore_kb_backup_zip(self.kb.conn, zip_bytes)
+        try:
+            with self.kb.lock:
+                counts = restore_kb_backup_zip(self.kb.conn, zip_bytes)
+        except (zipfile.BadZipFile, ValueError, KeyError, UnicodeDecodeError) as exc:
+            raise ValueError(f"Invalid backup ZIP archive: {exc}") from exc
         counts["replayed_clauses"] = self.hotfixer.replay_existing_overrides()
         return counts
 
@@ -211,17 +222,141 @@ class CoreKbService:
             clause_rows = self.kb.conn.execute(
                 "SELECT clause_id, clause_path, body_text, locator_json FROM clauses WHERE doc_id = ?", (it.doc_id,)
             ).fetchall()
-        overlays = [
-            {
-                "clause_id": str(r["clause_id"]),
-                "clause_path": str(r["clause_path"]),
-                "body_text": str(r["body_text"]),
-                "locator": json.loads(str(r["locator_json"] or "{}")),
-            }
-            for r in clause_rows
-            if int(json.loads(str(r["locator_json"] or "{}")).get("page", 1)) == it.page_no
-        ]
-        return {"item": it.model_dump(), "raw_pdf_url": f"/api/v1/reader/raw-pdf/{it.doc_id}", "overlays": overlays}
+            recon_art = self.kb.conn.execute(
+                "SELECT artifact_id FROM artifacts WHERE doc_id = ? AND page_no = ? "
+                "AND artifact_kind IN ('reconstructed_page', 'purified_page') LIMIT 1",
+                (it.doc_id, it.page_no),
+            ).fetchone()
+        overlays: list[dict[str, Any]] = []
+        for r in clause_rows:
+            loc = json.loads(str(r["locator_json"] or "{}"))
+            if int(loc.get("page", 1)) != it.page_no:
+                continue
+            bbox = loc.get("bbox") if isinstance(loc.get("bbox"), list) else []
+            conf_raw = loc.get("confidence")
+            overlays.append(
+                {
+                    "clause_id": str(r["clause_id"]),
+                    "clause_path": str(r["clause_path"]),
+                    "text": str(r["body_text"]),
+                    "body_text": str(r["body_text"]),
+                    "bbox": [float(v) for v in bbox[:4]],
+                    "confidence": float(conf_raw) if isinstance(conf_raw, (int, float)) else None,
+                    "locator": loc,
+                }
+            )
+        recon_url = f"/api/v1/reader/artifacts/{recon_art['artifact_id']}" if recon_art else None
+        return {
+            "item": it.model_dump(),
+            "raw_pdf_url": f"/api/v1/reader/raw-pdf/{it.doc_id}",
+            "crop_image_url": f"/api/v1/ocr-review/{it.alert_id}/crop.png",
+            "reconstructed_image_url": recon_url,
+            "overlays": overlays,
+        }
+
+    def _safe_workspace_file(self, rel_or_abs: str, *, doc_id: str | None = None) -> pathlib.Path | None:
+        if not rel_or_abs:
+            return None
+        ws_root = self.workspace_dir.resolve()
+        raw_p = pathlib.Path(rel_or_abs)
+        candidates: list[pathlib.Path] = []
+        if raw_p.is_absolute():
+            candidates.append(raw_p)
+        else:
+            if doc_id:
+                candidates.append(self.workspace_dir / "vault" / doc_id / raw_p)
+            candidates.append(self.workspace_dir / raw_p)
+        for cand in candidates:
+            resolved = cand.resolve()
+            if resolved.is_relative_to(ws_root) and resolved.is_file():
+                return resolved
+        return None
+
+    @staticmethod
+    def _render_pdf_bbox_png(
+        pdf_path: pathlib.Path,
+        page_no: int,
+        bbox: list[float],
+        cache_dest: pathlib.Path,
+    ) -> pathlib.Path | None:
+        if cache_dest.is_file():
+            return cache_dest
+        import pymupdf as fitz
+
+        doc = fitz.open(str(pdf_path))
+        try:
+            if doc.page_count == 0:
+                return None
+            idx = min(max(0, page_no - 1), doc.page_count - 1)
+            page = doc[idx]
+            w = float(page.rect.width)
+            h = float(page.rect.height)
+            clip: fitz.Rect | None = None
+            if len(bbox) == 4:
+                x0 = max(0.0, min(1.0, float(bbox[0]))) * w
+                y0 = max(0.0, min(1.0, float(bbox[1]))) * h
+                x1 = max(0.0, min(1.0, float(bbox[2]))) * w
+                y1 = max(0.0, min(1.0, float(bbox[3]))) * h
+                if x1 - x0 >= 4.0 and y1 - y0 >= 4.0:
+                    clip = fitz.Rect(x0, y0, x1, y1)
+            pix = page.get_pixmap(clip=clip, dpi=150)
+            cache_dest.parent.mkdir(parents=True, exist_ok=True)
+            cache_dest.write_bytes(pix.tobytes("png"))
+            return cache_dest
+        finally:
+            doc.close()
+
+    async def stream_ocr_crop_png(self, alert_id: str) -> pathlib.Path | bytes:
+        with self.kb.lock:
+            row = self.kb.conn.execute(
+                "SELECT doc_id, page_no, bbox_json, raw_crop_image_rel_path FROM quality_alerts WHERE alert_id = ?",
+                (alert_id,),
+            ).fetchone()
+        if not row:
+            raise KeyError(f"alert_id not found: {alert_id}")
+        doc_id = str(row["doc_id"])
+        existing = self._safe_workspace_file(str(row["raw_crop_image_rel_path"] or ""), doc_id=doc_id)
+        if existing is not None:
+            return existing
+        pdf_path = self.resolve_raw_pdf_path(doc_id)
+        if pdf_path is not None:
+            bbox = [float(x) for x in json.loads(str(row["bbox_json"] or "[]"))[:4]]
+            safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", alert_id)
+            cache_dest = self.workspace_dir / "vault" / doc_id / "crops" / f"{safe_name}.png"
+            rendered = await asyncio.to_thread(
+                self._render_pdf_bbox_png, pdf_path, max(1, int(row["page_no"] or 1)), bbox, cache_dest
+            )
+            if rendered is not None:
+                return rendered
+        return _FALLBACK_PNG_BYTES
+
+    async def stream_reader_artifact(self, artifact_id: str) -> tuple[pathlib.Path | bytes, str]:
+        with self.kb.lock:
+            row = self.kb.conn.execute("SELECT * FROM artifacts WHERE artifact_id = ?", (artifact_id,)).fetchone()
+        if not row:
+            raise KeyError(f"Artifact not found: {artifact_id}")
+        doc_id = str(row["doc_id"])
+        rel_path = str(row["rel_path"] or "")
+        declared_mt = str(row["media_type"] or "").strip()
+        disk_file = self._safe_workspace_file(rel_path, doc_id=doc_id)
+        if disk_file is not None:
+            mt = declared_mt or mimetypes.guess_type(disk_file.name)[0] or "application/octet-stream"
+            if mt == "text/html":
+                mt = "text/html; charset=utf-8"
+            return disk_file, mt
+        if not rel_path and str(row["artifact_kind"] or "") == "figure":
+            pdf_path = self.resolve_raw_pdf_path(doc_id)
+            if pdf_path is not None:
+                loc = json.loads(str(row["locator_json"] or "{}"))
+                raw_bbox = loc.get("bbox") if isinstance(loc.get("bbox"), list) else []
+                bbox = [float(x) for x in raw_bbox[:4]]
+                page_no = max(1, int(row["page_no"] or loc.get("page", 1) or 1))
+                safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", artifact_id)
+                cache_dest = self.workspace_dir / "vault" / doc_id / "artifacts" / f"{safe_name}.png"
+                rendered = await asyncio.to_thread(self._render_pdf_bbox_png, pdf_path, page_no, bbox, cache_dest)
+                if rendered is not None:
+                    return rendered, "image/png"
+        raise KeyError(f"Artifact not found on disk: {artifact_id}")
 
     async def resolve_ocr_anomaly(self, alert_id: str, action: Literal["FIXED", "IGNORED"]) -> dict[str, Any]:
         with self.kb.lock:
@@ -241,7 +376,13 @@ class CoreKbService:
                 ).fetchall()
             else:
                 rows = self.kb.conn.execute("SELECT * FROM documents ORDER BY updated_at DESC").fetchall()
-            return [dict(r) for r in rows]
+            return [{**dict(r), "is_enabled": bool(r["is_enabled"])} for r in rows]
+
+    async def patch_kb_doc(self, doc_id: str, *, is_enabled: bool) -> dict[str, Any]:
+        return self.kb.set_document_enabled(doc_id, is_enabled=is_enabled)
+
+    async def set_clause_mute(self, clause_id: str, *, is_muted: bool) -> dict[str, Any]:
+        return self.kb.set_clause_muted(clause_id, is_muted=is_muted)
 
     async def delete_kb_doc(self, doc_id: str) -> dict[str, Any]:
         res = self.kb.delete_document_with_tombstone(doc_id)
@@ -339,4 +480,5 @@ class CoreKbService:
             note_content=req.note_content,
             todo_status=req.todo_status,
             bookmarked_uris=req.bookmarked_uris,
+            ack_change_alert=req.ack_change_alert,
         )

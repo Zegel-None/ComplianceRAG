@@ -48,6 +48,7 @@ class DocumentMetaRecord(_OpenContractModel):
     source_file_path: str = ""
     ocr_quality_score: float = 1.0
     ingest_quality_flag: OcrQualityFlag = OcrQualityFlag.AUTO_PASSED
+    is_enabled: bool = True
 
 
 class CanonicalClauseCard(_OpenContractModel):
@@ -78,6 +79,7 @@ class CanonicalClauseCard(_OpenContractModel):
     effective_to: int = 9999999999
     replaced_by_anchor_uri: str | None = None
     status_note: str = ""
+    is_muted: bool = False
 
 
 class SearchProbeChunk(_OpenContractModel):
@@ -118,6 +120,7 @@ class BatchIngestRequest(BaseModel):
     enterprise_id: str | None = None
     region_code: str = "CN"
     language_hint: Literal["auto", "zh", "en"] = "auto"
+    replace_doc_id: str | None = None
 
 
 class IngestJobStatus(BaseModel):
@@ -192,6 +195,7 @@ class EvidenceClauseHit(_OpenContractModel):
     locator: dict[str, Any] = Field(default_factory=dict)
     normative_digest: str = ""
     verification_state: str = "AUTO_PARSED"
+    is_muted: bool = False
     final_score: float = 0.0
     reader_deeplink_url: str
 
@@ -232,3 +236,146 @@ class CitationVerifyResult(BaseModel):
     allowed_missing_doc_mentions: list[str] = Field(default_factory=list)
     online_query_sanitized: bool = True
     leaked_terms_in_query: list[str] = Field(default_factory=list)
+
+
+# --- v2.2 Strongly-Typed Workbench API Contract Models (RFC-C01 .. RFC-C07) ---
+
+
+class DocumentListItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    doc_id: str
+    title: str
+    norm_std_code: str = "UNKNOWN_STD"
+    std_code_raw: str = ""
+    version_tag: str = "v1"
+    corpus_layer: str = "L2"
+    status: str = "ACTIVE"
+    doc_role: DocRole = DocRole.EXTERNAL_NORM
+    genre_adapter: GenreAdapterId = GenreAdapterId.GENERIC_FALLBACK
+    authority_tier: AuthorityTier = AuthorityTier.TECH_RECOMMENDED
+    enterprise_id: str | None = None
+    language: Literal["zh", "en", "mixed"] = "zh"
+    region_code: str = "CN"
+    ocr_quality_score: float = 1.0
+    ingest_quality_flag: OcrQualityFlag = OcrQualityFlag.AUTO_PASSED
+    is_enabled: bool = True
+    updated_at: int = 0
+
+
+class DocPatchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    is_enabled: bool
+
+
+class ClauseMuteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    is_muted: bool
+
+
+class ClauseMuteResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    clause_id: str
+    doc_id: str
+    is_muted: bool
+
+
+class OverlayBox(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    bbox: list[float] = Field(default_factory=list)
+    text: str = ""
+    confidence: float | None = None
+    clause_id: str | None = None
+    clause_path: str = ""
+
+
+class ReconstructPreviewResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    item: OcrAnomalyItem
+    raw_pdf_url: str | None = None
+    crop_image_url: str | None = None
+    reconstructed_image_url: str | None = None
+    overlays: list[OverlayBox] = Field(default_factory=list)
+
+
+class ResolveAlertResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    alert_id: str
+    review_status: Literal["FIXED", "IGNORED"]
+
+
+class DeleteDocResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    deleted: bool = True
+    deleted_doc_id: str
+    tombstone_recorded: bool = True
+
+
+class HotfixResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    status: Literal["SYNCED"] = "SYNCED"
+    op_id: str = ""
+    op_type: Literal["TEXT_FIX", "IMAGE_TO_TEXT"] = "TEXT_FIX"
+    clause_id: str
+    anchor_uri: str
+    normative_digest: str = ""
+    meta_hash: str = ""
+
+
+class EnterpriseRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enterprise_id: str
+    enterprise_name: str
+    region_code: str
+    industry_tag: str = ""
+    background_note: str = ""
+    is_active: bool = False
+    updated_at: int = 0
+
+
+class NoteRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    note_id: str
+    scope_type: Literal["ENTERPRISE_PRIVATE", "PERSONAL_GENERAL"]
+    enterprise_id: str | None = None
+    note_content: str
+    todo_status: Literal["NONE", "OPEN_TODO", "DONE"] = "NONE"
+    bookmarked_uris: list[str] = Field(default_factory=list)
+    has_doc_change_alert: bool = False
+    change_alert_hint: str = ""
+    updated_at: int = 0
+
+
+class PurgeSandboxResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    purged: bool = True
+    purged_docs: int = 0
+
+
+class SandboxStatusResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_count: int
+    doc_count: int
+    slice_count: int
+    nearest_expire_ts: int | None = None
+    ttl_seconds: int
+
+
+class BackupRestoreResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    restored: bool = True
+    enterprises: int = 0
+    notes: int = 0
+    override_ops: int = 0
+    replayed_clauses: int = 0
+
+
+class HostPickPathsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["files", "folder"] = "folder"
+
+
+class HostPickPathsResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    supported: bool
+    paths: list[str] = Field(default_factory=list)
+    reason: str = ""

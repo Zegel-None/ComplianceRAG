@@ -8,7 +8,7 @@ import { ApiError, createApiClient } from "./client";
 
 const base = process.env.RAG8_LIVE_BASE;
 
-describe.skipIf(!base)("live mock_server contract smoke (all 17 routes)", () => {
+describe.skipIf(!base)("live mock_server contract smoke (all 24 routes)", () => {
   const api = createApiClient({ baseUrl: base ?? "" });
   const clauseId = "doc_gb50016_2014::cl_3_4_1";
 
@@ -64,19 +64,30 @@ describe.skipIf(!base)("live mock_server contract smoke (all 17 routes)", () => 
     expect(n.note_id).toMatch(/^note-/);
   });
 
-  it("backup export distinguishes scopes; sandbox purge", async () => {
+  it("backup export/restore distinguishes scopes; sandbox status & purge; host picker", async () => {
     const personal = await api.exportBackup("PERSONAL_GENERAL_ONLY", "ent-a");
     expect(personal.filename).toBe("rag8_personal_general.zip");
+    const restored = await api.restoreBackup(personal.blob);
+    expect(restored.restored).toBe(true);
     const full = await api.exportBackup("WITH_ENTERPRISE_PRIVATE", "ent-a");
     expect(full.filename).toBe("rag8_full_ent-a.zip");
     expect(full.blob.size).toBeGreaterThan(0);
-    expect(await api.purgeSandbox()).toEqual({ purged: true });
+    const st = await api.getSandboxStatus();
+    expect(st.ttl_seconds).toBeGreaterThan(0);
+    expect(await api.purgeSandbox()).toMatchObject({ purged: true });
+    const pick = await api.pickHostPaths({ mode: "folder" });
+    expect(pick.supported).toBe(false);
   });
 
-  it("docs: filter, delete -> SOURCE_REMOVED_BY_USER", async () => {
+  it("docs: filter, patch enable, mute clause, crop/artifact, delete -> SOURCE_REMOVED_BY_USER", async () => {
     expect((await api.listDocs(null)).length).toBe(2);
     expect((await api.listDocs("ent-x")).map((d) => d.doc_id)).toEqual(["doc_gb50016_2014"]);
-    expect(await api.deleteDoc("doc_gb50016_2014")).toEqual({ deleted_doc_id: "doc_gb50016_2014" });
+    const patched = await api.patchDoc("doc_gb50016_2014", { is_enabled: false });
+    expect(patched.is_enabled).toBe(false);
+    expect((await api.muteClause(clauseId, { is_muted: true })).is_muted).toBe(true);
+    expect((await api.fetchOcrCropPng("alert-01")).size).toBeGreaterThan(0);
+    expect((await api.fetchReaderArtifact("doc_gb50016_2014::cl_3_4_1::fig_0")).size).toBeGreaterThan(0);
+    expect(await api.deleteDoc("doc_gb50016_2014")).toMatchObject({ deleted_doc_id: "doc_gb50016_2014", deleted: true });
     const removed = await api.lookupClause({ clause_id: clauseId });
     expect(removed.status).toBe("SOURCE_REMOVED_BY_USER");
     expect(removed.friendly_message).toBe("该源文档已由用户移除。");

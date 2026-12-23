@@ -53,5 +53,8 @@ class TrackBAuditEngine:
     async def purge_expired_or_all(self, force_all: bool = False) -> int:
         return self.store.purge_expired_or_all(force_all=force_all)
 
+    async def get_sandbox_status(self) -> dict[str, Any]:
+        return self.store.get_status()
+
     def close(self) -> None:
         self.store.close()
