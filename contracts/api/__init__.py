@@ -1,2 +1,2 @@
 # SPDX-License-Identifier: MIT
-"""RAG-8 HTTP & Universal MCP API contract stubs."""
+"""ComplianceRAG HTTP & Universal MCP API contract stubs."""

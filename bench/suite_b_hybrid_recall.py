@@ -19,7 +19,7 @@ from fastapi.testclient import TestClient
 
 from packages.integration_server import IntegrationSettings, create_app
 
-from .client import BlackboxClient, query_rag8_all_gpu_vram_residual_mb
+from .client import BlackboxClient, query_compliancerag_all_gpu_vram_residual_mb
 from .fixtures import (
     write_amendment_pair,
     write_english_standards,
@@ -58,7 +58,7 @@ def run_module_b(work_dir: pathlib.Path | None = None) -> dict[str, Any]:
     t0 = time.perf_counter()
     if work_dir is not None:
         return _execute_module_b(work_dir, t0)
-    with tempfile.TemporaryDirectory(prefix="rag8_bench_b_") as td:
+    with tempfile.TemporaryDirectory(prefix="compliancerag_bench_b_") as td:
         return _execute_module_b(pathlib.Path(td), t0)
 
 
@@ -565,7 +565,7 @@ def _execute_module_b(root: pathlib.Path, t0: float) -> dict[str, Any]:
             and gpu_meta.get("rerank_device") == "cuda:0"
         )
 
-    post_exit_vram_mb = query_rag8_all_gpu_vram_residual_mb()
+    post_exit_vram_mb = query_compliancerag_all_gpu_vram_residual_mb()
     report = {
         "module": "B_hybrid_recall_and_abstain",
         "elapsed_s": round(time.perf_counter() - t0, 2),

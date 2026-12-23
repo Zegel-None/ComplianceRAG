@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Synthetic fixtures + helpers (shared module) for RAG-8 end-to-end integration tests (no real external corpora)."""
+"""Synthetic fixtures + helpers (shared module) for ComplianceRAG end-to-end integration tests (no real external corpora)."""
 
 from __future__ import annotations
 
@@ -74,13 +74,13 @@ def build_bm01_corpus(root: pathlib.Path) -> pathlib.Path:
 
 def make_fake_workbench_dist(dist: pathlib.Path) -> pathlib.Path:
     (dist / "assets").mkdir(parents=True, exist_ok=True)
-    (dist / "index.html").write_text("<!doctype html><title>RAG-8 workbench</title><div id=root></div>", encoding="utf-8")
+    (dist / "index.html").write_text("<!doctype html><title>ComplianceRAG workbench</title><div id=root></div>", encoding="utf-8")
     (dist / "assets" / "pdf.worker.min-test.mjs").write_text("export const ok = 1;\n", encoding="utf-8")
     (dist.parent / "secret.txt").write_text("TOP-SECRET-OUTSIDE-DIST", encoding="utf-8")
     return dist
 
 
-class Rag8Client:
+class ComplianceRagClient:
     """Thin helper around TestClient for /api/v1 and /mcp calls."""
 
     def __init__(self, client: TestClient) -> None:
@@ -89,7 +89,7 @@ class Rag8Client:
 
     @property
     def runtime(self) -> Any:
-        return self.http.app.state.rag8  # type: ignore[attr-defined]
+        return self.http.app.state.compliancerag  # type: ignore[attr-defined]
 
     def api(self, method: str, path: str, *, expect: int = 200, **kw: Any) -> Any:
         r = self.http.request(method, f"/api/v1{path}", **kw)

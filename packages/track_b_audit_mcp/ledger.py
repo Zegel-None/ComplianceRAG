@@ -452,7 +452,7 @@ class AuditHandoffService:
         )
         result: dict[str, Any] = {"ledger_id": ledger_id, "ledger": saved}
 
-        author = str(patch.get("author") or "RAG-8 Audit")
+        author = str(patch.get("author") or "ComplianceRAG Audit")
         doc_ids = [saved["root_ephemeral_doc_id"], *(premises.get("supplement_doc_ids") or [])]
         all_slices: list[dict[str, Any]] | None = None
 
@@ -498,7 +498,7 @@ class AuditHandoffService:
             else:
                 if all_slices is None:
                     all_slices = self._store.list_slices_for_docs(doc_ids)
-                with tempfile.TemporaryDirectory(prefix="rag8_redline_rhs_") as td:
+                with tempfile.TemporaryDirectory(prefix="compliancerag_redline_rhs_") as td:
                     rhs_path = pathlib.Path(td) / "synthesized_revised.docx"
                     synthesize_baseline_docx_from_slices(all_slices, rhs_path)
                     result["exported_redline_diff"] = export_redline_comparison_docx(

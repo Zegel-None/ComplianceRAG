@@ -126,7 +126,7 @@ class WorkbenchGateway:
 
     @_http_errors
     async def pick_host_paths(self, req: HostPickPathsRequest) -> HostPickPathsResponse:
-        gui_opt_in = os.environ.get("RAG8_ENABLE_GUI_PICKER", "0").strip().lower() in ("1", "true", "yes")
+        gui_opt_in = os.environ.get("COMPLIANCE_RAG_ENABLE_GUI_PICKER", "0").strip().lower() in ("1", "true", "yes")
         in_test_or_ci = (
             "pytest" in sys.modules
             or bool(os.environ.get("PYTEST_CURRENT_TEST"))
@@ -136,7 +136,7 @@ class WorkbenchGateway:
             return HostPickPathsResponse(
                 supported=False,
                 paths=[],
-                reason="Native file dialog disabled in headless/test mode (set RAG8_ENABLE_GUI_PICKER=1 for desktop GUI)",
+                reason="Native file dialog disabled in headless/test mode (set COMPLIANCE_RAG_ENABLE_GUI_PICKER=1 for desktop GUI)",
             )
         return await asyncio.to_thread(_open_native_picker_sync, req.mode)
 

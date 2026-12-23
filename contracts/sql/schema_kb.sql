@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS ingest_jobs (
     finished_at INTEGER
 );
 
--- Superset of omega-ir `documents` (all RAG-8 additive columns carry defaults for zero-friction upstream upsert)
+-- Superset of omega-ir `documents` (all ComplianceRAG additive columns carry defaults for zero-friction upstream upsert)
 CREATE TABLE IF NOT EXISTS documents (
     doc_id TEXT PRIMARY KEY,
     corpus_layer TEXT NOT NULL DEFAULT 'L2' CHECK (length(trim(corpus_layer)) > 0),
@@ -272,7 +272,7 @@ CREATE TABLE IF NOT EXISTS page_manifests (
     PRIMARY KEY (doc_id, page_no)
 ) WITHOUT ROWID;
 
--- Superset of omega-ir `quality_alerts` (serves directly as RAG-8 OCR anomaly review queue)
+-- Superset of omega-ir `quality_alerts` (serves directly as ComplianceRAG OCR anomaly review queue)
 CREATE TABLE IF NOT EXISTS quality_alerts (
     alert_id TEXT PRIMARY KEY,
     doc_id TEXT NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Pytest fixtures for RAG-8 end-to-end integration tests."""
+"""Pytest fixtures for ComplianceRAG end-to-end integration tests."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import pathlib
 from collections.abc import Iterator
 
 import pytest
-from _support import Rag8Client, make_fake_workbench_dist
+from _support import ComplianceRagClient, make_fake_workbench_dist
 from fastapi.testclient import TestClient
 
 from packages.integration_server import IntegrationSettings, create_app
@@ -24,6 +24,6 @@ def settings(tmp_path: pathlib.Path) -> IntegrationSettings:
 
 
 @pytest.fixture
-def rag8(settings: IntegrationSettings) -> Iterator[Rag8Client]:
+def compliancerag(settings: IntegrationSettings) -> Iterator[ComplianceRagClient]:
     with TestClient(create_app(settings)) as client:
-        yield Rag8Client(client)
+        yield ComplianceRagClient(client)

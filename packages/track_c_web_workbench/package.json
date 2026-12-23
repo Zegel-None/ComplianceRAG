@@ -1,8 +1,8 @@
 {
-  "name": "rag8-track-c-web-workbench",
+  "name": "compliancerag-web-workbench",
   "private": true,
   "version": "0.1.0",
-  "description": "RAG-8 Track C local Web workbench (4 panels, offline pdf.js deep-link reader)",
+  "description": "ComplianceRAG Track C local Web workbench (4 panels, offline pdf.js deep-link reader)",
   "type": "module",
   "scripts": {
     "dev": "vite",

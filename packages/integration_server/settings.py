@@ -33,14 +33,14 @@ class IntegrationSettings:
 
     @classmethod
     def from_env(cls) -> IntegrationSettings:
-        extra = tuple(o.strip().rstrip("/") for o in os.environ.get("RAG8_ALLOWED_ORIGINS", "").split(",") if o.strip())
+        extra = tuple(o.strip().rstrip("/") for o in os.environ.get("COMPLIANCE_RAG_ALLOWED_ORIGINS", "").split(",") if o.strip())
         return cls(
-            host=os.environ.get("RAG8_HOST", "127.0.0.1").strip() or "127.0.0.1",
-            port=_env_int("RAG8_PORT", 18765),
-            data_dir=pathlib.Path(os.environ.get("RAG8_DATA_DIR", "") or DEFAULT_DATA_DIR).resolve(),
-            workbench_dist=pathlib.Path(os.environ.get("RAG8_WORKBENCH_DIST", "") or DEFAULT_WORKBENCH_DIST).resolve(),
-            sandbox_ttl_seconds=_env_int("RAG8_SANDBOX_TTL_SECONDS", 86400),
-            sandbox_sweep_seconds=_env_int("RAG8_SANDBOX_SWEEP_SECONDS", 300),
+            host=os.environ.get("COMPLIANCE_RAG_HOST", "127.0.0.1").strip() or "127.0.0.1",
+            port=_env_int("COMPLIANCE_RAG_PORT", 18765),
+            data_dir=pathlib.Path(os.environ.get("COMPLIANCE_RAG_DATA_DIR", "") or DEFAULT_DATA_DIR).resolve(),
+            workbench_dist=pathlib.Path(os.environ.get("COMPLIANCE_RAG_WORKBENCH_DIST", "") or DEFAULT_WORKBENCH_DIST).resolve(),
+            sandbox_ttl_seconds=_env_int("COMPLIANCE_RAG_SANDBOX_TTL_SECONDS", 86400),
+            sandbox_sweep_seconds=_env_int("COMPLIANCE_RAG_SANDBOX_SWEEP_SECONDS", 300),
             extra_allowed_origins=extra,
         )
 

@@ -33,7 +33,7 @@ def _cmd_serve(cfg: IntegrationSettings) -> int:
     from .app import create_app
 
     if cfg.host not in ("127.0.0.1", "localhost", "::1"):
-        logging.getLogger("rag8.integration").warning("Binding to non-loopback host %s exposes local KB!", cfg.host)
+        logging.getLogger("compliancerag.integration").warning("Binding to non-loopback host %s exposes local KB!", cfg.host)
     uvicorn.run(create_app(cfg), host=cfg.host, port=cfg.port, log_level="info")
     return 0
 
@@ -42,7 +42,7 @@ def _cmd_init(cfg: IntegrationSettings) -> int:
     from .app import build_runtime, close_runtime
 
     close_runtime(build_runtime(cfg))
-    print(f"initialized RAG-8 stores under {cfg.data_dir}", file=sys.stderr)
+    print(f"initialized ComplianceRAG stores under {cfg.data_dir}", file=sys.stderr)
     return 0
 
 
@@ -57,7 +57,7 @@ def _cmd_mcp_stdio(cfg: IntegrationSettings) -> int:
         ro_kb = ReadOnlyCoreKb(cfg.kb_db_path, cfg.lance_dir, workbench_port=cfg.port)
     except KbNotInitializedError as exc:
         print(
-            f"[rag8-mcp] {exc}\nRun `python -m packages.integration_server init` (or start the server once) first.",
+            f"[compliancerag-mcp] {exc}\nRun `python -m packages.integration_server init` (or start the server once) first.",
             file=sys.stderr,
         )
         return 2
@@ -71,7 +71,7 @@ def _cmd_mcp_stdio(cfg: IntegrationSettings) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="rag8-server", description="RAG-8 local compliance engine")
+    parser = argparse.ArgumentParser(prog="compliancerag-server", description="ComplianceRAG local compliance engine")
     sub = parser.add_subparsers(dest="cmd")
     for name, help_text in (
         ("serve", "run HTTP server: /api/v1 + /workbench + /mcp (default)"),

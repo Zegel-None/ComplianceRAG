@@ -6,14 +6,14 @@ React 19 + TypeScript 7 + Vite 8 + Tailwind 4 + Vitest 5 + pdfjs-dist 6（worker
 
 ## 构建与质量门禁（在本目录执行）
 - 依赖与测试：`npm ci && npm run typecheck && npm run build && npx vitest run`
-- 本地开发：`npm run dev` → `http://127.0.0.1:5173/workbench/`（`/api` 代理至 `RAG8_DEV_PROXY_TARGET`，默认 `http://127.0.0.1:18765`）
+- 本地开发：`npm run dev` → `http://127.0.0.1:5173/workbench/`（`/api` 代理至 `COMPLIANCE_RAG_DEV_PROXY_TARGET`，默认 `http://127.0.0.1:18765`）
 - 静态门禁：`node D:\Agent-Studio\gemigravity-mcp-harness\local-runtime\engines\stage-gate.mjs --target . --profile ts`（`biome` + `knip` 0 fail）
-- 实测 mock 冒烟（24 路由）：`$env:RAG8_LIVE_BASE="http://127.0.0.1:18765"; npx vitest run src/api/live.contract.test.ts`
+- 实测 mock 冒烟（24 路由）：`$env:COMPLIANCE_RAG_LIVE_BASE="http://127.0.0.1:18765"; npx vitest run src/api/live.contract.test.ts`
 
 ## 构建产物与 SPA 挂载
 - 产物：`dist/`（`index.html`、`assets/*`、`pdfjs/cmaps/*`、`pdfjs/standard_fonts/*`），`base` 固定 `/workbench/`。
 - `integration_server` 将 `dist/` 挂载于 `/workbench/`，未命中静态文件回退 `index.html`（`.mjs` 以 `text/javascript` 返回）。
-- 构建期环境变量：`VITE_RAG8_API_BASE`（默认空 = 同源）。
+- 构建期环境变量：`VITE_COMPLIANCE_RAG_API_BASE`（默认空 = 同源）。
 
 ## v2.2 全量 24 端点与 4 面板闭环能力
 `src/api/client.ts` 全量绑定 `contracts/ts/openapi.json` 全部 **24** 个强类型端点（`client.test.ts` 双向全等 + 类型穷尽校验）：

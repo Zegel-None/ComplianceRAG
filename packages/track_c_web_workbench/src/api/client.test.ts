@@ -1,7 +1,7 @@
 import spec from "@contracts/openapi.json";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { ApiError, createApiClient, ENDPOINTS, type EndpointKey, parseContentDispositionFilename } from "./client";
-import type { Rag8ApiEndpoints } from "./types";
+import type { ComplianceRagApiEndpoints } from "./types";
 
 interface Call {
   url: string;
@@ -31,9 +31,9 @@ function recorder(response: () => Response = () => new Response("{}", { status: 
 }
 
 describe("contract binding", () => {
-  it("covers every Rag8ApiEndpoints key at the type level", () => {
-    expectTypeOf<Exclude<keyof Rag8ApiEndpoints, EndpointKey>>().toEqualTypeOf<never>();
-    expectTypeOf<Exclude<EndpointKey, keyof Rag8ApiEndpoints>>().toEqualTypeOf<never>();
+  it("covers every ComplianceRagApiEndpoints key at the type level", () => {
+    expectTypeOf<Exclude<keyof ComplianceRagApiEndpoints, EndpointKey>>().toEqualTypeOf<never>();
+    expectTypeOf<Exclude<EndpointKey, keyof ComplianceRagApiEndpoints>>().toEqualTypeOf<never>();
   });
 
   it("matches every operation in contracts/ts/openapi.json exactly", () => {
@@ -234,11 +234,11 @@ describe("api client error handling", () => {
     const r = recorder(
       () =>
         new Response(new Uint8Array([0x50, 0x4b]), {
-          headers: { "Content-Disposition": 'attachment; filename="rag8_full_ent-a.zip"' },
+          headers: { "Content-Disposition": 'attachment; filename="compliancerag_full_ent-a.zip"' },
         }),
     );
     const f = await createApiClient({ fetchImpl: r.fetchImpl }).exportBackup("WITH_ENTERPRISE_PRIVATE", "ent-a");
-    expect(f.filename).toBe("rag8_full_ent-a.zip");
+    expect(f.filename).toBe("compliancerag_full_ent-a.zip");
     expect(f.blob.size).toBe(2);
   });
 

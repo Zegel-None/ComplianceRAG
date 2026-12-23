@@ -1,6 +1,6 @@
 # 第 0 步全局只读代码契约包（Part B）：通用 Agent MCP 工具桩、本地工作台 FastAPI 路由总桩与 Mock 服务（v2.1 兼容 omega-ir v1.2 & RAG-Retrieval 定稿版）
 
-> **落盘目标目录**：`D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini\RAG-8\contractspi\`
+> **落盘目标目录**：`D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini\ComplianceRAG\contractspi\`
 > 本契约包已与已落盘并通过 FastAPI `TestClient` 全路由冒烟验证及 `stage-gate (ruff+ty+biome+gitleaks)` 静态门禁的 `contracts/api/*` 100% 字节级同步：统一本地工作台路由 `/api/v1/*`（已自动导出 `contracts/ts/openapi.json` 与 `contracts/ts/api_types.d.ts`）与 6 个不挑宿主的通用 MCP Tool 契约（对永久库 `kb_store` 严格只读）。
 
 ---
@@ -146,7 +146,7 @@ class WorkbenchApiProtocol(Protocol):
 
 
 def build_workbench_router(gw: WorkbenchApiProtocol) -> APIRouter:
-    router = APIRouter(prefix="/api/v1", tags=["RAG-8-Workbench"])
+    router = APIRouter(prefix="/api/v1", tags=["ComplianceRAG-Workbench"])
 
     @router.post("/ingest/batch", response_model=IngestJobStatus)
     async def ingest_batch(req: BatchIngestRequest) -> IngestJobStatus:
@@ -240,7 +240,7 @@ def export_openapi_schema(output_path: Path) -> None:
                 raise HTTPException(status_code=501, detail="Stub")
             return _noop
 
-    app = FastAPI(title="RAG-8 Compliance Workbench API", version="2.1.0")
+    app = FastAPI(title="ComplianceRAG Compliance Workbench API", version="2.1.0")
     app.include_router(build_workbench_router(cast(WorkbenchApiProtocol, _Stub())))
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(json.dumps(app.openapi(), ensure_ascii=False, indent=2), encoding="utf-8")
@@ -484,9 +484,9 @@ class MockWorkbenchGateway:
 
     async def export_backup(self, scope: BackupExportScope, enterprise_id: str | None) -> tuple[str, bytes]:
         name = (
-            "rag8_personal_general.zip"
+            "compliancerag_personal_general.zip"
             if scope == BackupExportScope.PERSONAL_GENERAL_ONLY
-            else f"rag8_full_{enterprise_id or 'all'}.zip"
+            else f"compliancerag_full_{enterprise_id or 'all'}.zip"
         )
         return name, b"PK\x03\x04MOCK_ZIP"
 
@@ -494,7 +494,7 @@ class MockWorkbenchGateway:
         return {"purged": True}
 
 
-app = FastAPI(title="RAG-8 Mock Workbench Server", version="2.1.0")
+app = FastAPI(title="ComplianceRAG Mock Workbench Server", version="2.1.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 app.include_router(build_workbench_router(MockWorkbenchGateway()))
 ```

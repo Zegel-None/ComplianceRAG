@@ -1,14 +1,14 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "RAG-8 Compliance Workbench API",
+    "title": "ComplianceRAG Compliance Workbench API",
     "version": "2.2.0"
   },
   "paths": {
     "/api/v1/ingest/batch": {
       "post": {
         "tags": [
-          "RAG-8-Workbench"
+          "ComplianceRAG-Workbench"
         ],
         "summary": "Ingest Batch",
         "operationId": "ingest_batch_api_v1_ingest_batch_post",
@@ -49,7 +49,7 @@
     "/api/v1/ingest/jobs/{job_id}": {
       "get": {
         "tags": [
-          "RAG-8-Workbench"
+          "ComplianceRAG-Workbench"
         ],
         "summary": "Ingest Job Status",
         "operationId": "ingest_job_status_api_v1_ingest_jobs__job_id__get",
@@ -91,7 +91,7 @@
     "/api/v1/host/pick-paths": {
       "post": {
         "tags": [
-          "RAG-8-Workbench"
+          "ComplianceRAG-Workbench"
         ],
         "summary": "Host Pick Paths",
         "operationId": "host_pick_paths_api_v1_host_pick_paths_post",
@@ -132,7 +132,7 @@
     "/api/v1/ocr-review/queue": {
       "get": {
         "tags": [
-          "RAG-8-Workbench"
+          "ComplianceRAG-Workbench"
         ],
         "summary": "Ocr Review List",
         "operationId": "ocr_review_list_api_v1_ocr_review_queue_get",
@@ -179,7 +179,7 @@
     "/api/v1/ocr-review/{alert_id}/reconstruct": {
       "get": {
         "tags": [
-          "RAG-8-Workbench"
+          "ComplianceRAG-Workbench"
         ],
         "summary": "Ocr Review Reconstruct",
         "operationId": "ocr_review_reconstruct_api_v1_ocr_review__alert_id__reconstruct_get",
@@ -221,7 +221,7 @@
     "/api/v1/ocr-review/{alert_id}/crop.png": {
       "get": {
         "tags": [
-          "RAG-8-Workbench"
+          "ComplianceRAG-Workbench"
         ],
         "summary": "Ocr Review Crop Png",
         "operationId": "ocr_review_crop_png_api_v1_ocr_review__alert_id__crop_png_get",
@@ -267,7 +267,7 @@
     "/api/v1/ocr-review/{alert_id}/resolve": {
       "post": {
         "tags": [
-          "RAG-8-Workbench"
+          "ComplianceRAG-Workbench"
         ],
         "summary": "Ocr Review Resolve",
         "operationId": "ocr_review_resolve_api_v1_ocr_review__alert_id__resolve_post",
@@ -322,7 +322,7 @@
     "/api/v1/docs": {
       "get": {
         "tags": [
-          "RAG-8-Workbench"
+          "ComplianceRAG-Workbench"
         ],
         "summary": "Docs List",
         "operationId": "docs_list_api_v1_docs_get",
@@ -375,7 +375,7 @@
     "/api/v1/docs/{doc_id}": {
       "patch": {
         "tags": [
-          "RAG-8-Workbench"
+          "ComplianceRAG-Workbench"
         ],
         "summary": "Docs Patch",
         "operationId": "docs_patch_api_v1_docs__doc_id__patch",
@@ -425,7 +425,7 @@
       },
       "delete": {
         "tags": [
-          "RAG-8-Workbench"
+          "ComplianceRAG-Workbench"
         ],
         "summary": "Docs Delete",
         "operationId": "docs_delete_api_v1_docs__doc_id__delete",
@@ -467,7 +467,7 @@
     "/api/v1/clauses/{clause_id}/mute": {
       "patch": {
         "tags": [
-          "RAG-8-Workbench"
+          "ComplianceRAG-Workbench"
         ],
         "summary": "Clauses Mute",
         "operationId": "clauses_mute_api_v1_clauses__clause_id__mute_patch",
@@ -519,7 +519,7 @@
     "/api/v1/reader/clause": {
       "get": {
         "tags": [
-          "RAG-8-Workbench"
+          "ComplianceRAG-Workbench"
         ],
         "summary": "Reader Clause",
         "operationId": "reader_clause_api_v1_reader_clause_get",
@@ -584,7 +584,7 @@
     "/api/v1/reader/raw-pdf/{doc_id}": {
       "get": {
         "tags": [
-          "RAG-8-Workbench"
+          "ComplianceRAG-Workbench"
         ],
         "summary": "Reader Raw Pdf",
         "operationId": "reader_raw_pdf_api_v1_reader_raw_pdf__doc_id__get",
@@ -630,7 +630,7 @@
     "/api/v1/reader/artifacts/{artifact_id}": {
       "get": {
         "tags": [
-          "RAG-8-Workbench"
+          "ComplianceRAG-Workbench"
         ],
         "summary": "Reader Artifact",
         "operationId": "reader_artifact_api_v1_reader_artifacts__artifact_id__get",
@@ -681,7 +681,7 @@
     "/api/v1/reader/hotfix": {
       "post": {
         "tags": [
-          "RAG-8-Workbench"
+          "ComplianceRAG-Workbench"
         ],
         "summary": "Reader Hotfix",
         "operationId": "reader_hotfix_api_v1_reader_hotfix_post",
@@ -722,7 +722,7 @@
     "/api/v1/enterprises": {
       "get": {
         "tags": [
-          "RAG-8-Workbench"
+          "ComplianceRAG-Workbench"
         ],
         "summary": "Enterprises List",
         "operationId": "enterprises_list_api_v1_enterprises_get",
@@ -745,7 +745,7 @@
       },
       "put": {
         "tags": [
-          "RAG-8-Workbench"
+          "ComplianceRAG-Workbench"
         ],
         "summary": "Enterprises Upsert",
         "operationId": "enterprises_upsert_api_v1_enterprises_put",
@@ -786,7 +786,7 @@
     "/api/v1/enterprises/{enterprise_id}/activate": {
       "post": {
         "tags": [
-          "RAG-8-Workbench"
+          "ComplianceRAG-Workbench"
         ],
         "summary": "Enterprises Activate",
         "operationId": "enterprises_activate_api_v1_enterprises__enterprise_id__activate_post",
@@ -828,7 +828,7 @@
     "/api/v1/notes": {
       "get": {
         "tags": [
-          "RAG-8-Workbench"
+          "ComplianceRAG-Workbench"
         ],
         "summary": "Notes List",
         "operationId": "notes_list_api_v1_notes_get",
@@ -879,7 +879,7 @@
       },
       "put": {
         "tags": [
-          "RAG-8-Workbench"
+          "ComplianceRAG-Workbench"
         ],
         "summary": "Notes Upsert",
         "operationId": "notes_upsert_api_v1_notes_put",
@@ -920,7 +920,7 @@
     "/api/v1/backup/export": {
       "post": {
         "tags": [
-          "RAG-8-Workbench"
+          "ComplianceRAG-Workbench"
         ],
         "summary": "Backup Export",
         "operationId": "backup_export_api_v1_backup_export_post",
@@ -982,7 +982,7 @@
     "/api/v1/backup/restore": {
       "post": {
         "tags": [
-          "RAG-8-Workbench"
+          "ComplianceRAG-Workbench"
         ],
         "summary": "Backup Restore",
         "operationId": "backup_restore_api_v1_backup_restore_post",
@@ -1028,7 +1028,7 @@
     "/api/v1/sandbox/status": {
       "get": {
         "tags": [
-          "RAG-8-Workbench"
+          "ComplianceRAG-Workbench"
         ],
         "summary": "Sandbox Status",
         "operationId": "sandbox_status_api_v1_sandbox_status_get",
@@ -1049,7 +1049,7 @@
     "/api/v1/sandbox/purge": {
       "post": {
         "tags": [
-          "RAG-8-Workbench"
+          "ComplianceRAG-Workbench"
         ],
         "summary": "Sandbox Purge",
         "operationId": "sandbox_purge_api_v1_sandbox_purge_post",

@@ -7,7 +7,7 @@ import pathlib
 
 import pytest
 
-from bench.client import query_rag8_all_gpu_vram_residual_mb
+from bench.client import query_compliancerag_all_gpu_vram_residual_mb
 from contracts.py.models import BatchIngestRequest, SearchKbRequest
 from packages.track_a_core_kb import CoreKbService
 from packages.track_a_core_kb.bridges.gpu_rerank_bridge import (
@@ -27,9 +27,9 @@ async def test_cuda_gpu_embedding_and_reranker_with_zero_vram_teardown(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("RAG8_REQUIRE_REAL_ENGINES", "1")
-    monkeypatch.delenv("RAG8_FORCE_CPU", raising=False)
-    monkeypatch.delenv("RAG8_RETRIEVAL_PROFILE", raising=False)
+    monkeypatch.setenv("COMPLIANCE_RAG_REQUIRE_REAL_ENGINES", "1")
+    monkeypatch.delenv("COMPLIANCE_RAG_FORCE_CPU", raising=False)
+    monkeypatch.delenv("COMPLIANCE_RAG_RETRIEVAL_PROFILE", raising=False)
 
     has_cuda, gpu_name = probe_nvidia_cuda_available()
     assert has_cuda and gpu_name, "Expected NVIDIA CUDA GPU available on host"
@@ -68,10 +68,10 @@ async def test_cuda_gpu_embedding_and_reranker_with_zero_vram_teardown(
 
     assert _MANAGED_EMBED_SERVER.active_pid is None
     assert _MANAGED_RERANK_SERVER.active_pid is None
-    assert query_rag8_all_gpu_vram_residual_mb() == 0.0
+    assert query_compliancerag_all_gpu_vram_residual_mb() == 0.0
 
-    # Verify RAG8_FORCE_CPU=1 cleanly falls back to llama-cpu without touching GPU reranker
-    monkeypatch.setenv("RAG8_FORCE_CPU", "1")
+    # Verify COMPLIANCE_RAG_FORCE_CPU=1 cleanly falls back to llama-cpu without touching GPU reranker
+    monkeypatch.setenv("COMPLIANCE_RAG_FORCE_CPU", "1")
     assert is_local_gpu_reranker_available() is False
     _, _, use_gpu_forced_cpu = _MANAGED_EMBED_SERVER._resolve_assets()
     assert use_gpu_forced_cpu is False

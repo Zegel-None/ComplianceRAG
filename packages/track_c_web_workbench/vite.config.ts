@@ -15,7 +15,7 @@ const PDFJS_ASSET_DIRS = ["cmaps", "standard_fonts"] as const;
 function pdfjsOfflineAssets(): Plugin {
   let outDir = path.join(here, "dist");
   return {
-    name: "rag8-pdfjs-offline-assets",
+    name: "compliancerag-pdfjs-offline-assets",
     configResolved(cfg) {
       outDir = path.resolve(cfg.root, cfg.build.outDir);
     },
@@ -40,10 +40,10 @@ function pdfjsOfflineAssets(): Plugin {
 }
 
 // Workbench is served under /workbench/ (deep links: /workbench/reader?clause_id=...).
-// In dev, /api/* is proxied to the local RAG-8 service (mock_server.py on :18765 by default).
+// In dev, /api/* is proxied to the local ComplianceRAG service (mock_server.py on :18765 by default).
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "");
-  const proxyTarget = env.RAG8_DEV_PROXY_TARGET || "http://127.0.0.1:18765";
+  const proxyTarget = env.COMPLIANCE_RAG_DEV_PROXY_TARGET || "http://127.0.0.1:18765";
   return {
     base: BASE,
     plugins: [react(), tailwindcss(), pdfjsOfflineAssets()],

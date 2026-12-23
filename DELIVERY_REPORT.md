@@ -1,11 +1,11 @@
-# RAG-8 v2.2 交付终验报告（`DELIVERY_REPORT.md`）
+# ComplianceRAG v2.2 交付终验报告（`DELIVERY_REPORT.md`）
 
 ## 1. 交付概览与核心承诺兑现
 
-`RAG-8`（v2.2.0）已完成单机全离线多体裁合规知识库引擎（Track A）、物理只读 KB 边界与沙盒双向审稿 MCP 服务（Track B）、四面板离线 Web 工作台（Track C）以及黑盒真语料评测靶场（`bench/`）的全量总装封板：
+`ComplianceRAG`（v2.2.0）已完成单机全离线多体裁合规知识库引擎（Track A）、物理只读 KB 边界与沙盒双向审稿 MCP 服务（Track B）、四面板离线 Web 工作台（Track C）以及黑盒真语料评测靶场（`bench/`）的全量总装封板：
 
 - **100% 宽松开源协议合规（零 AGPL）**：运行时与 `.venv`（Python 3.12.14）物理卸载 `pymupdf`（`fitz`），全仓 AST 扫描 `0` 处 `pymupdf/fitz` 导入；PDF 渲染切图与合成统一采用 `pypdfium2` + `pypdf` + `betteroffice-docx`（Apache-2.0 / BSD / MIT）。
-- **零伪哈希向量与零静默兜底**：全仓物理清除 `_hash_embed_one` 与硬编码双语词对表，默认在 **`NVIDIA GeForce RTX 4080 SUPER`（16GB CUDA GPU）** 上按需唤醒 **GPU 三核（`RAG-OCR` + CUDA `Qwen3-Embedding-0.6B` + CUDA `Qwen3-Reranker-0.6B`）**，并在 `$env:RAG8_REQUIRE_REAL_ENGINES="1"` 反作弊门禁下通过全量 `pytest` 与 `bench/`（`0 failed, 0 skipped`）。
+- **零伪哈希向量与零静默兜底**：全仓物理清除 `_hash_embed_one` 与硬编码双语词对表，默认在 **`NVIDIA GeForce RTX 4080 SUPER`（16GB CUDA GPU）** 上按需唤醒 **GPU 三核（`RAG-OCR` + CUDA `Qwen3-Embedding-0.6B` + CUDA `Qwen3-Reranker-0.6B`）**，并在 `$env:COMPLIANCE_RAG_REQUIRE_REAL_ENGINES="1"` 反作弊门禁下通过全量 `pytest` 与 `bench/`（`0 failed, 0 skipped`）。
 - **Win32 Job Object + 空闲 TTL `0.0 MB` 显存归零**：所有 GPU 推理子进程均绑定 Win32 Job Object（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` + `CREATE_NO_WINDOW`）与 60 秒空闲 TTL（及 `close()` 立即回收），退出后经 `nvidia-smi` 与 Windows WDDM PDH（`\GPU Process Memory(*)\Dedicated Usage`）双通道核验显存残留严格为 **`0.0 MB`**、孤儿进程数为 **`0`**；全程严禁触碰本机 Hindsight（`:8888 / :8082`）。
 
 ---
@@ -37,7 +37,7 @@
                                              +-------------------------------+
 ```
 
-| 上游引擎（同级只读） | RAG-8 对接模块 | 利旧核心能力与工程边界 |
+| 上游引擎（同级只读） | ComplianceRAG 对接模块 | 利旧核心能力与工程边界 |
 |---|---|---|
 | **`omega-ir` v1.2** | `packages/track_a_core_kb/{hashing,extractors,sqlite_kb}.py` | 标准号归一化、`omega://` AnchorURI v1、内容哈希 `normative_digest` 与状态哈希 `meta_hash` 分离（换版 `ACTIVE -> SUPERSEDED` 零向量重算），落库 `table_assets / table_cells / metrics / page_manifests / artifacts / handoff_manifests / jtms_rev_adj` 等 9 张结构化表。 |
 | **`RAG-OCR`** | `packages/track_a_core_kb/bridges/ocr_worker_bridge.py`、`packages/track_b_audit_mcp/slicer.py` | Win32 Job Object 托管独立 `.venv` 下 `rag_ocr.batch_worker` 热驻留进程；电子矢量标准正常附图 `0` 误报告警，扫描/异常页导出真 `crop.png` 与 `overlays` 坐标进入 1:1 抽检台，批处理完立即退出释放显存至 `0.0 MB`。 |
@@ -54,13 +54,13 @@
 | **`Qwen3-Embedding-0.6B`（1024 维）** | `C:\RAG-Bench\models\llama-gpu\llama-server.exe -ngl 99` (`Q8_0` CUDA 12.4) | 冷启动 `1.10 s`；64 条批编码 **`106.6 ms`**；5 部全本国标 + 13 份外标/SDS/政策全量建库总耗时 **`31.90 s`** | **`~750 MB`** | 60s Idle TTL / `close()` -> **`0.0 MB`** |
 | **`Qwen3-Reranker-0.6B`（L2 精排）** | `C:\RAG-Bench\.train-venv` `gpu_rerank_worker.py` (`torch 2.14.1+cu126`, `bfloat16`) | 本地权重 `3843 tensors/s` 离线秒级加载，单次 Top-30 精排毫秒级响应 | **`1136.37 MB`**（Reserved `1160.0 MB`） | 60s Idle TTL / `close()` -> **`0.0 MB`** |
 
-> 无独显环境或显式设置 `RAG8_FORCE_CPU=1` 时，系统自动无感回退至 `C:\RAG-Bench\models\llama-cpu\llama-server.exe` 与确定性结构重排，保持 100% 离线可用。
+> 无独显环境或显式设置 `COMPLIANCE_RAG_FORCE_CPU=1` 时，系统自动无感回退至 `C:\RAG-Bench\models\llama-cpu\llama-server.exe` 与确定性结构重排，保持 100% 离线可用。
 
 ---
 
 ## 4. `bench/` 真语料黑盒评测靶场实测成绩单（Stage 4 + Stage 5）
 
-评测命令：`$env:RAG8_REQUIRE_REAL_ENGINES="1"; .venv\Scripts\python.exe -m bench.run_bench --modules a,b,c,d`（全程仅经由公开 HTTP `/api/v1/*`、`/mcp` 与 `mcp-stdio` 黑盒交互，总耗时 **`207.62 s`**，**`overall_passed = True`**）：
+评测命令：`$env:COMPLIANCE_RAG_REQUIRE_REAL_ENGINES="1"; .venv\Scripts\python.exe -m bench.run_bench --modules a,b,c,d`（全程仅经由公开 HTTP `/api/v1/*`、`/mcp` 与 `mcp-stdio` 黑盒交互，总耗时 **`207.62 s`**，**`overall_passed = True`**）：
 
 | 靶场模块 | 测试语料与规模 | 核心门禁指标 | 实测结果 | 结论 |
 |---|---|---|---|---|
@@ -93,7 +93,7 @@
   4. `get_ephemeral_audit_slices`：分页拉取待审草稿确定性切片与定位器（含 `<w:numPr>` 编号与 OMML 公式 LaTeX）。
   5. `update_ephemeral_audit_ledger`：增量写入审稿发现、拦截负面承诺违规核销，并按需导出三段式批注 `.docx`（正文词句级 + 表格单元格级锚定）与原生 Word 红线对比 `.docx`。
   6. `verify_output_citations`：输出前确定性引证门禁，100% 拦截未检索编造法条与未知 `anchor_uri`，对已登记缺件汇报零误杀。
-- **2 个原生 MCP Prompts + 便携 Skill**：`compliance_qa`、`audit_long_document`（及 `initialize.result.instructions`），配套 [`skills/rag8-compliance-advisor/SKILL.md`](skills/rag8-compliance-advisor/SKILL.md)（通过 `agnix --target antigravity` `0 error` 校验）。
+- **2 个原生 MCP Prompts + 便携 Skill**：`compliance_qa`、`audit_long_document`（及 `initialize.result.instructions`），配套 [`skills/compliancerag-advisor/SKILL.md`](skills/compliancerag-advisor/SKILL.md)（通过 `agnix --target antigravity` `0 error` 校验）。
 
 ---
 
@@ -104,13 +104,13 @@
 .venv\Scripts\python.exe -m packages.integration_server serve --host 127.0.0.1 --port 18765
 
 # 2. 运行真语料四模块黑盒评测靶场（RTX 4080 SUPER 真 GPU 加速）
-$env:RAG8_REQUIRE_REAL_ENGINES="1"; .venv\Scripts\python.exe -m bench.run_bench
+$env:COMPLIANCE_RAG_REQUIRE_REAL_ENGINES="1"; .venv\Scripts\python.exe -m bench.run_bench
 
 # 3. 运行全仓真引擎测试（contracts + Track A + Track B + integration + bench，0 failed / 0 skipped）
-$env:RAG8_REQUIRE_REAL_ENGINES="1"; .venv\Scripts\python.exe -m pytest -q
+$env:COMPLIANCE_RAG_REQUIRE_REAL_ENGINES="1"; .venv\Scripts\python.exe -m pytest -q
 
 # 4. 运行前端类型检查、离线生产构建与 Vitest 单测 + 十合一质量门禁
 Push-Location packages\track_c_web_workbench; npm run typecheck; npm run build; npx vitest run; Pop-Location
 node D:\Agent-Studio\gemigravity-mcp-harness\local-runtime\engines\stage-gate.mjs --target . --profile full
-agnix --target antigravity skills/rag8-compliance-advisor/SKILL.md
+agnix --target antigravity skills/compliancerag-advisor/SKILL.md
 ```

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""CLI entrypoint for RAG-8 Stage 4 + Stage 5 Black-Box Evaluation Harness (`python -m bench.run_bench`)."""
+"""CLI entrypoint for ComplianceRAG Stage 4 + Stage 5 Black-Box Evaluation Harness (`python -m bench.run_bench`)."""
 
 from __future__ import annotations
 
@@ -17,8 +17,8 @@ from .suite_d_live_process import run_module_d_live_process
 
 
 def run_benchmark_suite(modules: list[str] | None = None) -> dict[str, Any]:
-    """Run selected benchmark modules (default: A, B, C, D) under `RAG8_REQUIRE_REAL_ENGINES=1`."""
-    os.environ["RAG8_REQUIRE_REAL_ENGINES"] = "1"
+    """Run selected benchmark modules (default: A, B, C, D) under `COMPLIANCE_RAG_REQUIRE_REAL_ENGINES=1`."""
+    os.environ["COMPLIANCE_RAG_REQUIRE_REAL_ENGINES"] = "1"
     selected = [m.strip().lower() for m in (modules or ["a", "b", "c", "d"]) if m.strip()]
     t0 = time.perf_counter()
 
@@ -37,7 +37,7 @@ def run_benchmark_suite(modules: list[str] | None = None) -> dict[str, Any]:
     overall_passed = all(bool(r.get("passed")) for r in results.values())
     summary = {
         "schema_version": "1.0",
-        "require_real_engines": os.environ.get("RAG8_REQUIRE_REAL_ENGINES"),
+        "require_real_engines": os.environ.get("COMPLIANCE_RAG_REQUIRE_REAL_ENGINES"),
         "total_elapsed_s": round(time.perf_counter() - t0, 2),
         "overall_passed": overall_passed,
         "modules": results,
@@ -47,7 +47,7 @@ def run_benchmark_suite(modules: list[str] | None = None) -> dict[str, Any]:
 
 def _print_summary(report: dict[str, Any]) -> None:
     print("=" * 72)
-    print(f"RAG-8 Black-Box Benchmark Summary | passed={report['overall_passed']} | elapsed={report['total_elapsed_s']}s")
+    print(f"ComplianceRAG Black-Box Benchmark Summary | passed={report['overall_passed']} | elapsed={report['total_elapsed_s']}s")
     print("=" * 72)
     for key, mod in report["modules"].items():
         status = "PASS" if mod.get("passed") else "FAIL"
@@ -85,7 +85,7 @@ def _print_summary(report: dict[str, Any]) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Run RAG-8 black-box real-corpus evaluation harness")
+    parser = argparse.ArgumentParser(description="Run ComplianceRAG black-box real-corpus evaluation harness")
     parser.add_argument("--modules", default="a,b,c,d", help="Comma-separated modules to run (a,b,c,d)")
     parser.add_argument("--json-out", type=pathlib.Path, default=None, help="Optional path to write JSON report")
     args = parser.parse_args(argv)

@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 
 interface ImportMetaEnv {
-  readonly VITE_RAG8_API_BASE?: string;
+  readonly VITE_COMPLIANCE_RAG_API_BASE?: string;
 }
 
 interface ImportMeta {

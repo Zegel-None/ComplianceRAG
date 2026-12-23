@@ -302,7 +302,7 @@ def export_commented_audit_docx(
     slices: list[dict[str, Any]],
     source_docx_path: str | pathlib.Path | None = None,
     tracked_edits: list[dict[str, Any]] | None = None,
-    author: str = "RAG-8 Audit",
+    author: str = "ComplianceRAG Audit",
 ) -> dict[str, Any]:
     """
     Export a verified `.docx` with surgical word/cell-level 3-part compliance comments
@@ -317,7 +317,7 @@ def export_commented_audit_docx(
         base_bytes = fix_zip_filename_casing(src_path.read_bytes())
         synthesized = False
     else:
-        with tempfile.TemporaryDirectory(prefix="rag8_synth_docx_") as td:
+        with tempfile.TemporaryDirectory(prefix="compliancerag_synth_docx_") as td:
             tmp_synth = pathlib.Path(td) / "synthesized_base.docx"
             title_hint = f"{src_path.name} 合规审阅基准稿" if src_path else None
             base_bytes, synth_block_map = synthesize_baseline_docx_from_slices(
@@ -421,7 +421,7 @@ def export_redline_comparison_docx(
     baseline_docx_path: str | pathlib.Path,
     revised_docx_path: str | pathlib.Path,
     output_path: str | pathlib.Path,
-    author: str = "RAG-8 Redline",
+    author: str = "ComplianceRAG Redline",
 ) -> dict[str, Any]:
     """Compare baseline corporate rule `.docx` vs revised draft `.docx` into a native Word redline `.docx`."""
     return compare_docx_redline(

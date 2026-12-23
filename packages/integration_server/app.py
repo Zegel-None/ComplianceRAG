@@ -31,7 +31,7 @@ from .mcp_http import NegotiatingMcpServer, build_mcp_router
 from .readonly_kb import ReadOnlyCoreKb
 from .settings import IntegrationSettings
 
-log = logging.getLogger("rag8.integration")
+log = logging.getLogger("compliancerag.integration")
 
 _MEDIA_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -63,7 +63,7 @@ class _LazyGateway:
         self._app = app
 
     def __getattr__(self, name: str) -> Any:
-        return getattr(self._app.state.rag8.gateway, name)
+        return getattr(self._app.state.compliancerag.gateway, name)
 
 
 def build_runtime(settings: IntegrationSettings) -> Runtime:
@@ -106,9 +106,9 @@ def create_app(settings: IntegrationSettings | None = None) -> FastAPI:
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         rt = build_runtime(cfg)
-        app.state.rag8 = rt
+        app.state.compliancerag = rt
         sweeper = asyncio.create_task(_sandbox_sweeper(rt.audit, max(5, cfg.sandbox_sweep_seconds)))
-        log.info("RAG-8 integration server ready: data_dir=%s", cfg.data_dir)
+        log.info("ComplianceRAG integration server ready: data_dir=%s", cfg.data_dir)
         try:
             yield
         finally:
@@ -118,7 +118,7 @@ def create_app(settings: IntegrationSettings | None = None) -> FastAPI:
             close_runtime(rt)
 
     app = FastAPI(
-        title="RAG-8 Integration Server",
+        title="ComplianceRAG Integration Server",
         version="2.2.0",
         lifespan=lifespan,
         docs_url="/api/docs",
@@ -137,7 +137,7 @@ def create_app(settings: IntegrationSettings | None = None) -> FastAPI:
         return await call_next(request)
 
     app.include_router(build_workbench_router(cast(WorkbenchApiProtocol, _LazyGateway(app))))
-    app.include_router(build_mcp_router(lambda: app.state.rag8.mcp))
+    app.include_router(build_mcp_router(lambda: app.state.compliancerag.mcp))
 
     @app.get("/healthz", include_in_schema=False)
     async def healthz() -> dict[str, Any]:
@@ -171,8 +171,8 @@ def create_app(settings: IntegrationSettings | None = None) -> FastAPI:
         index = dist / "index.html"
         if not index.is_file():
             return HTMLResponse(
-                "<h1>RAG-8 workbench not built</h1><p>Run <code>npm ci &amp;&amp; npm run build</code> in "
-                "<code>packages/track_c_web_workbench</code>, or set <code>RAG8_WORKBENCH_DIST</code>.</p>",
+                "<h1>ComplianceRAG workbench not built</h1><p>Run <code>npm ci &amp;&amp; npm run build</code> in "
+                "<code>packages/track_c_web_workbench</code>, or set <code>COMPLIANCE_RAG_WORKBENCH_DIST</code>.</p>",
                 status_code=503,
             )
         hit = _workbench_file(dist, rel_path) if rel_path else None

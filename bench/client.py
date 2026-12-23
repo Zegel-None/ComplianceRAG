@@ -222,8 +222,8 @@ def query_rag_ocr_vram_residual_mb() -> float:
     return round(max(total_mb, wddm_mb, 0.01), 2)
 
 
-def query_rag8_all_gpu_vram_residual_mb() -> float:
-    """Measure total live GPU VRAM (MB) held by ANY RAG-8 managed GPU worker (`RAG-OCR`, `llama-gpu`, `gpu_rerank_worker`)."""
+def query_compliancerag_all_gpu_vram_residual_mb() -> float:
+    """Measure total live GPU VRAM (MB) held by ANY ComplianceRAG managed GPU worker (`RAG-OCR`, `llama-gpu`, `gpu_rerank_worker`)."""
     apps = query_gpu_compute_apps()
     if not apps:
         return 0.0

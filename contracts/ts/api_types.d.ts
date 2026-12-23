@@ -1,4 +1,4 @@
-// Auto-generated from contracts/ts/openapi.json (RAG-8 Workbench API v2.2.0)
+// Auto-generated from contracts/ts/openapi.json (ComplianceRAG Workbench API v2.2.0)
 // Do NOT hand-edit; keep synchronized with `python -m contracts.api.routes_stub --export-openapi contracts/ts/openapi.json`
 
 export type AuthorityTier = "STATUTE_MANDATORY" | "CORP_BINDING" | "TECH_RECOMMENDED" | "PRACTICE_REFERENCE";
@@ -260,7 +260,7 @@ export interface ValidationError {
 
 export type ValidityStatus = "ACTIVE" | "SUPERSEDED";
 
-export interface Rag8ApiEndpoints {
+export interface ComplianceRagApiEndpoints {
   "POST /api/v1/backup/export": {
     query?: { scope?: BackupExportScope; enterprise_id?: string | null };
     response: Blob;

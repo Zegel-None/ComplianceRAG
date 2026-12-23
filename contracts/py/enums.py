@@ -59,7 +59,7 @@ class BackupExportScope(StrEnum):
     WITH_ENTERPRISE_PRIVATE = "WITH_ENTERPRISE_PRIVATE"
 
 
-# Default mapping from RAG-8 (doc_role, authority_tier) -> omega-ir corpus_layer
+# Default mapping from ComplianceRAG (doc_role, authority_tier) -> omega-ir corpus_layer
 AUTHORITY_TO_CORPUS_LAYER: dict[AuthorityTier, str] = {
     AuthorityTier.STATUTE_MANDATORY: "L2",
     AuthorityTier.TECH_RECOMMENDED: "L3",

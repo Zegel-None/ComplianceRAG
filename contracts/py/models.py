@@ -26,7 +26,7 @@ class _OpenContractModel(BaseModel):
 
 
 class DocumentMetaRecord(_OpenContractModel):
-    """Superset of omega-ir `DocumentRecord` with RAG-8 role, adapter, and region tags."""
+    """Superset of omega-ir `DocumentRecord` with ComplianceRAG role, adapter, and region tags."""
     doc_id: str
     corpus_layer: str = "L2"
     norm_std_code: str = "UNKNOWN_STD"

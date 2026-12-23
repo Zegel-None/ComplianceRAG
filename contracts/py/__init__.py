@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""RAG-8 Python contract types aligned with omega-ir v1.2 & RAG-Retrieval."""
+"""ComplianceRAG Python contract types aligned with omega-ir v1.2 & RAG-Retrieval."""
 
 from .enums import (
     AuditReviewMode,

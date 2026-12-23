@@ -19,7 +19,7 @@ from .client import (
     CREATE_NO_WINDOW_FLAG,
     REPO_ROOT,
     pick_free_port,
-    query_rag8_all_gpu_vram_residual_mb,
+    query_compliancerag_all_gpu_vram_residual_mb,
     wait_for_http_health,
 )
 
@@ -92,7 +92,7 @@ def run_module_d_live_process(work_dir: pathlib.Path | None = None) -> dict[str,
     t0 = time.perf_counter()
     if work_dir is not None:
         return _execute_module_d(work_dir, t0)
-    with tempfile.TemporaryDirectory(prefix="rag8_stage5_live_") as td:
+    with tempfile.TemporaryDirectory(prefix="compliancerag_stage5_live_") as td:
         return _execute_module_d(pathlib.Path(td), t0)
 
 
@@ -102,7 +102,7 @@ def _execute_module_d(root: pathlib.Path, t0: float) -> dict[str, Any]:
     base_url = f"http://127.0.0.1:{port}"
     data_dir = (root / "live_data").resolve()
     env = os.environ.copy()
-    env["RAG8_REQUIRE_REAL_ENGINES"] = "1"
+    env["COMPLIANCE_RAG_REQUIRE_REAL_ENGINES"] = "1"
     env["PYTHONPATH"] = str(REPO_ROOT)
 
     sample_md = root / "GB50016_live_smoke.md"
@@ -291,7 +291,7 @@ def _execute_module_d(root: pathlib.Path, t0: float) -> dict[str, Any]:
     # Give OS/Win32 Job Object a brief settle window and verify 0 residual subprocesses & 0.0 MB GPU VRAM
     time.sleep(0.6)
     residual_pids = [pid for pid in (*observed_child_pids, server_proc.pid) if _pid_alive(pid)]
-    post_vram_mb = query_rag8_all_gpu_vram_residual_mb()
+    post_vram_mb = query_compliancerag_all_gpu_vram_residual_mb()
 
     gates = {
         "healthz_ok": health["status"] == "ok" and health["workbench_built"] is True,

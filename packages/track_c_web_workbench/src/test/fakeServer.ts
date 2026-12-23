@@ -402,7 +402,7 @@ export function createFakeServer() {
     if (method === "POST" && path === "/api/v1/backup/export") {
       const scope = q.get("scope") ?? "PERSONAL_GENERAL_ONLY";
       const name =
-        scope === "PERSONAL_GENERAL_ONLY" ? "rag8_personal_general.zip" : `rag8_full_${q.get("enterprise_id") || "all"}.zip`;
+        scope === "PERSONAL_GENERAL_ONLY" ? "compliancerag_personal_general.zip" : `compliancerag_full_${q.get("enterprise_id") || "all"}.zip`;
       return new Response(new Uint8Array([0x50, 0x4b, 0x03, 0x04]), {
         status: 200,
         headers: { "Content-Type": "application/zip", "Content-Disposition": `attachment; filename="${name}"` },

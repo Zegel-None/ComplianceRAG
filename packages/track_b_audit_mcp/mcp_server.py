@@ -21,7 +21,7 @@ from contracts.py.protocols import CoreKbProtocol, EphemeralAuditProtocol
 SUPPORTED_MCP_PROTOCOL_VERSIONS: tuple[str, ...] = ("2025-06-18", "2025-03-26", "2024-11-05")
 
 COMPLIANCE_ADVISOR_INSTRUCTIONS = (
-    "RAG-8 全行业本地合规知识引擎与双向审稿 MCP 服务工作规程：\n"
+    "ComplianceRAG 全行业本地合规知识引擎与双向审稿 MCP 服务工作规程：\n"
     "1. 首步必调 `get_active_enterprise_context` 获取当前激活企业的属地行政级联（region_cascade）、行业标签、批注笔记与未完成待办（open_todos）。\n"
     "2. 若 `search_compliance_kb` 返回 `has_intl_stds_in_kb=True` 且用户未指明标准口径，先询问“仅国内（CN_ONLY）/ 仅国外（INTL_ONLY）/ 国内外并列对比（DUAL_COMPARE）”；"
     "并列对比保留 LFL/RTO/BOE/cfm 等专业英文缩写不硬翻，译出英文全称，客观呈现差异不替工程师硬拍板。\n"
@@ -178,7 +178,7 @@ def render_mcp_prompt(name: str, arguments: dict[str, Any] | None = None) -> dic
             "3. 正式输出前必须调用 `verify_output_citations` 校验全部原件深链 `[[n]](reader_deeplink_url)`、AnchorURI 与法规条号真实有效（`passed=True`）。"
         )
         return {
-            "description": "RAG-8 顾问式树状合规问答执行工作流",
+            "description": "ComplianceRAG 顾问式树状合规问答执行工作流",
             "messages": [{"role": "user", "content": {"type": "text", "text": prompt_text}}],
         }
 
@@ -199,7 +199,7 @@ def render_mcp_prompt(name: str, arguments: dict[str, Any] | None = None) -> dic
         extra_block = ("\n" + "\n".join(extra_lines)) if extra_lines else ""
 
         prompt_text = (
-            f"请对待审文档执行 RAG-8 临时沙盒双向合规挑刺审查：\n"
+            f"请对待审文档执行 ComplianceRAG 临时沙盒双向合规挑刺审查：\n"
             f"- 待审文件路径: `{file_path}`\n"
             f"- session_id: `{session_id}` | review_mode: `{review_mode}` | submission_kind: `{submission_kind}`"
             f"{extra_block}\n\n"
@@ -214,7 +214,7 @@ def render_mcp_prompt(name: str, arguments: dict[str, Any] | None = None) -> dic
             "5. 输出最终审稿报告前必须调用 `verify_output_citations`（传入 `input_mentioned_doc_names` 以合法放行缺件声明），确认 `passed=True` 后再交付结论。"
         )
         return {
-            "description": "RAG-8 长文档临时沙盒双向挑刺审稿执行工作流",
+            "description": "ComplianceRAG 长文档临时沙盒双向挑刺审稿执行工作流",
             "messages": [{"role": "user", "content": {"type": "text", "text": prompt_text}}],
         }
 
@@ -224,7 +224,7 @@ def render_mcp_prompt(name: str, arguments: dict[str, Any] | None = None) -> dic
 class ComplianceMcpServer:
     """6-Tool + Native Prompts MCP JSON-RPC 2.0 server backed by CoreKbProtocol & EphemeralAuditProtocol DI."""
 
-    SERVER_NAME = "rag8-compliance-mcp"
+    SERVER_NAME = "compliancerag-mcp"
     SERVER_VERSION = "2.2.0"
     PROTOCOL_VERSION = SUPPORTED_MCP_PROTOCOL_VERSIONS[0]
     SUPPORTED_PROTOCOL_VERSIONS = SUPPORTED_MCP_PROTOCOL_VERSIONS

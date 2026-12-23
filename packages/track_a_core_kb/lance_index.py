@@ -173,13 +173,13 @@ class ManagedLocalLlamaEmbedServer:
 
     @staticmethod
     def _resolve_assets() -> tuple[pathlib.Path, pathlib.Path, bool]:
-        gguf = pathlib.Path(os.environ.get("RAG8_EMBED_GGUF_PATH", str(_DEFAULT_QWEN3_EMBED_GGUF))).resolve()
+        gguf = pathlib.Path(os.environ.get("COMPLIANCE_RAG_EMBED_GGUF_PATH", str(_DEFAULT_QWEN3_EMBED_GGUF))).resolve()
         if not gguf.is_file():
             raise FileNotFoundError(f"Local Qwen3-Embedding-0.6B GGUF model not found: {gguf}")
 
         has_cuda, _ = probe_nvidia_cuda_available()
         can_use_gpu = (not force_cpu_only()) and has_cuda
-        explicit_exe = os.environ.get("RAG8_LLAMA_SERVER_EXE", "").strip()
+        explicit_exe = os.environ.get("COMPLIANCE_RAG_LLAMA_SERVER_EXE", "").strip()
         if explicit_exe:
             exe = pathlib.Path(explicit_exe).resolve()
             if not exe.is_file():
@@ -197,7 +197,7 @@ class ManagedLocalLlamaEmbedServer:
 
     @staticmethod
     def _idle_ttl_sec() -> float:
-        raw = os.environ.get("RAG8_EMBED_IDLE_TTL_SEC", "60").strip()
+        raw = os.environ.get("COMPLIANCE_RAG_EMBED_IDLE_TTL_SEC", "60").strip()
         try:
             return max(5.0, float(raw))
         except ValueError:
@@ -214,7 +214,7 @@ class ManagedLocalLlamaEmbedServer:
             port = _pick_free_loopback_port()
             base_url = f"http://127.0.0.1:{port}"
 
-            raw_threads = os.environ.get("RAG8_EMBED_THREADS", "").strip()
+            raw_threads = os.environ.get("COMPLIANCE_RAG_EMBED_THREADS", "").strip()
             if raw_threads.isdigit() and int(raw_threads) > 0:
                 threads = int(raw_threads)
             else:
@@ -306,7 +306,7 @@ class ManagedLocalLlamaEmbedServer:
         if self._watchdog_started:
             return
         self._watchdog_started = True
-        t = threading.Thread(target=self._watchdog_loop, name="rag8-llama-embed-ttl", daemon=True)
+        t = threading.Thread(target=self._watchdog_loop, name="compliancerag-llama-embed-ttl", daemon=True)
         t.start()
 
     def _watchdog_loop(self) -> None:
@@ -376,7 +376,7 @@ class UnifiedMultilingualEmbedder:
         profile_override = get_retrieval_profile_override()
         self.is_lexical_only = profile_override == "cpu_lexical"
 
-        raw_url = endpoint_url or os.environ.get("RAG8_EMBED_URL") or os.environ.get("RAG8_LLAMA_SWAP_URL")
+        raw_url = endpoint_url or os.environ.get("COMPLIANCE_RAG_EMBED_URL") or os.environ.get("COMPLIANCE_RAG_LLAMA_SWAP_URL")
         self.base_url = normalize_openai_base_url(raw_url)
         if self.base_url:
             for forbidden_p in _FORBIDDEN_HINDSIGHT_PORTS:

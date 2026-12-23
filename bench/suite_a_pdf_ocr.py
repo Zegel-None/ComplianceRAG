@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Benchmark Module A: Real GB PDF Layout & `RAG-OCR` Torture Suite under `RAG8_REQUIRE_REAL_ENGINES=1`.
+"""Benchmark Module A: Real GB PDF Layout & `RAG-OCR` Torture Suite under `COMPLIANCE_RAG_REQUIRE_REAL_ENGINES=1`.
 
 Selects representative real read-only PDFs from `RAG-OCR/难题集`:
 1. Electronic vector GB standard with normal figures & complex tables (`GB_T 48167-2026`, 0 false-positive alerts).
@@ -29,7 +29,7 @@ from packages.integration_server import IntegrationSettings, create_app
 
 from .client import (
     BlackboxClient,
-    query_rag8_all_gpu_vram_residual_mb,
+    query_compliancerag_all_gpu_vram_residual_mb,
     query_rag_ocr_vram_residual_mb,
 )
 
@@ -44,7 +44,7 @@ def run_module_a(work_dir: pathlib.Path | None = None) -> dict[str, Any]:
     t0 = time.perf_counter()
     if work_dir is not None:
         return _execute_module_a(work_dir, t0)
-    with tempfile.TemporaryDirectory(prefix="rag8_bench_a_") as td:
+    with tempfile.TemporaryDirectory(prefix="compliancerag_bench_a_") as td:
         return _execute_module_a(pathlib.Path(td), t0)
 
 
@@ -189,7 +189,7 @@ def _execute_module_a(root: pathlib.Path, t0: float) -> dict[str, Any]:
                 }
             )
 
-    final_vram_mb = query_rag8_all_gpu_vram_residual_mb()
+    final_vram_mb = query_compliancerag_all_gpu_vram_residual_mb()
     gates = {
         "batch_ingest_completed_zero_fail": job["job_status"] == "COMPLETED" and job["failed_files"] == 0,
         "vector_normal_figures_zero_false_alerts": len(clean_alerts) == 0,

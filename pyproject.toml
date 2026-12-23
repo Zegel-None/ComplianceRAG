@@ -3,7 +3,7 @@ requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "rag8-compliance-engine"
+name = "compliancerag"
 version = "2.2.0"
 description = "Local multi-genre compliance knowledge engine & universal Agent review workbench"
 readme = "README.md"
@@ -45,7 +45,7 @@ dev = [
 ]
 
 [project.scripts]
-rag8-server = "packages.integration_server.__main__:main"
+compliancerag-server = "packages.integration_server.__main__:main"
 
 [tool.pytest.ini_options]
 testpaths = ["contracts/tests", "packages", "bench"]

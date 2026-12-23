@@ -478,7 +478,7 @@ def extract_raw_document(
         stage_dir = (
             (staging_root / doc_id)
             if staging_root is not None
-            else pathlib.Path(tempfile.mkdtemp(prefix=f"rag8_pdf_{doc_id}_"))
+            else pathlib.Path(tempfile.mkdtemp(prefix=f"compliancerag_pdf_{doc_id}_"))
         )
         owns_bridge = ocr_bridge is None
         bridge = ocr_bridge if ocr_bridge is not None else OcrWorkerBridge()
@@ -503,7 +503,7 @@ def extract_raw_document(
         stage_dir = (
             (staging_root / doc_id)
             if staging_root is not None
-            else pathlib.Path(tempfile.mkdtemp(prefix=f"rag8_off_{doc_id}_"))
+            else pathlib.Path(tempfile.mkdtemp(prefix=f"compliancerag_off_{doc_id}_"))
         )
         env = parse_office_document_to_handoff(
             p,

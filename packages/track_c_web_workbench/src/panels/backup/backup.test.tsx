@@ -33,12 +33,12 @@ describe("BackupWizard (panel 4 export)", () => {
     expect(confirm).toHaveTextContent("PERSONAL_GENERAL_ONLY");
     expect(confirm).toHaveTextContent("零企业机密");
     await user.click(within(confirm).getByRole("button", { name: "下载 .zip" }));
-    expect(await screen.findByText("已生成并下载：rag8_personal_general.zip")).toBeInTheDocument();
+    expect(await screen.findByText("已生成并下载：compliancerag_personal_general.zip")).toBeInTheDocument();
     const call = server.calls.find((c) => c.path === "/api/v1/backup/export");
     expect(call?.method).toBe("POST");
     expect(call?.query.get("scope")).toBe("PERSONAL_GENERAL_ONLY");
     expect(call?.query.has("enterprise_id")).toBe(false);
-    expect(dl.clicks).toEqual(["rag8_personal_general.zip"]);
+    expect(dl.clicks).toEqual(["compliancerag_personal_general.zip"]);
     dl.restore();
   });
 
@@ -55,11 +55,11 @@ describe("BackupWizard (panel 4 export)", () => {
     expect(confirm).toHaveTextContent("WITH_ENTERPRISE_PRIVATE");
     expect(confirm).toHaveTextContent("请勿外发");
     await user.click(within(confirm).getByRole("button", { name: "下载 .zip" }));
-    expect(await screen.findByText("已生成并下载：rag8_full_ent-a.zip")).toBeInTheDocument();
+    expect(await screen.findByText("已生成并下载：compliancerag_full_ent-a.zip")).toBeInTheDocument();
     const call = server.calls.find((c) => c.path === "/api/v1/backup/export");
     expect(call?.query.get("scope")).toBe("WITH_ENTERPRISE_PRIVATE");
     expect(call?.query.get("enterprise_id")).toBe("ent-a");
-    expect(dl.clicks).toEqual(["rag8_full_ent-a.zip"]);
+    expect(dl.clicks).toEqual(["compliancerag_full_ent-a.zip"]);
     dl.restore();
   });
 });
@@ -74,7 +74,7 @@ describe("BackupRestore (one-click ZIP mount & restore)", () => {
     const restoreBtn = screen.getByRole("button", { name: "一键挂载还原" });
     expect(restoreBtn).toBeDisabled();
 
-    const zipFile = new File([new Uint8Array([0x50, 0x4b, 0x03, 0x04])], "rag8_full_backup.zip", {
+    const zipFile = new File([new Uint8Array([0x50, 0x4b, 0x03, 0x04])], "compliancerag_full_backup.zip", {
       type: "application/zip",
     });
     const fileInput = screen.getByLabelText("选择备份 .zip 文件");

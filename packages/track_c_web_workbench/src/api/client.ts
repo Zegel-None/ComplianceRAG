@@ -19,7 +19,7 @@ import type {
   NoteRecord,
   OcrAnomalyItem,
   PurgeSandboxResponse,
-  Rag8ApiEndpoints,
+  ComplianceRagApiEndpoints,
   ReaderLookupResponse,
   ReconstructPreviewResponse,
   ResolveAlertResponse,
@@ -27,7 +27,7 @@ import type {
 } from "./types";
 
 /**
- * Every client method is bound to exactly one `Rag8ApiEndpoints` key from the v2.2 contract (24 routes).
+ * Every client method is bound to exactly one `ComplianceRagApiEndpoints` key from the v2.2 contract (24 routes).
  * `satisfies` makes the compiler reject any path/method not present in contracts/ts/api_types.d.ts.
  */
 export const ENDPOINTS = {
@@ -55,7 +55,7 @@ export const ENDPOINTS = {
   restoreBackup: "POST /api/v1/backup/restore",
   getSandboxStatus: "GET /api/v1/sandbox/status",
   purgeSandbox: "POST /api/v1/sandbox/purge",
-} as const satisfies Record<string, keyof Rag8ApiEndpoints>;
+} as const satisfies Record<string, keyof ComplianceRagApiEndpoints>;
 
 export type EndpointKey = (typeof ENDPOINTS)[keyof typeof ENDPOINTS];
 
@@ -120,7 +120,7 @@ export function parseContentDispositionFilename(header: string | null): string |
 }
 
 export interface ApiClientOptions {
-  /** Origin (or path prefix) of the RAG-8 service. "" = same origin. */
+  /** Origin (or path prefix) of the ComplianceRAG service. "" = same origin. */
   baseUrl?: string;
   fetchImpl?: typeof fetch;
 }
@@ -286,7 +286,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
         throw new ApiError(res.status, describeDetail(detail) ?? `HTTP ${res.status}`, detail);
       }
       const fallback =
-        scope === "PERSONAL_GENERAL_ONLY" ? "rag8_personal_general.zip" : `rag8_full_${enterpriseId || "all"}.zip`;
+        scope === "PERSONAL_GENERAL_ONLY" ? "compliancerag_personal_general.zip" : `compliancerag_full_${enterpriseId || "all"}.zip`;
       const filename = parseContentDispositionFilename(res.headers.get("Content-Disposition")) ?? fallback;
       return { filename, blob: await res.blob() };
     },

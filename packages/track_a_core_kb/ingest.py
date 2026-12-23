@@ -187,7 +187,7 @@ class BatchIngestEngine:
         failed = 0
         peak_gpu_mb = 0.0
         default_layer = AUTHORITY_TO_CORPUS_LAYER[req.authority_tier]
-        staging_root = pathlib.Path(tempfile.mkdtemp(prefix=f"rag8_stage_{job_id}_"))
+        staging_root = pathlib.Path(tempfile.mkdtemp(prefix=f"compliancerag_stage_{job_id}_"))
 
         try:
             for fpath in files:

@@ -54,8 +54,8 @@ def resolve_local_gpu_reranker_assets() -> tuple[pathlib.Path, pathlib.Path] | N
     has_gpu, _ = probe_nvidia_cuda_available()
     if not has_gpu:
         return None
-    py_exe = pathlib.Path(os.environ.get("RAG8_GPU_PYTHON", str(_DEFAULT_GPU_PYTHON_EXE))).resolve()
-    model_dir = pathlib.Path(os.environ.get("RAG8_RERANK_MODEL_DIR", str(_DEFAULT_QWEN3_RERANKER_DIR))).resolve()
+    py_exe = pathlib.Path(os.environ.get("COMPLIANCE_RAG_GPU_PYTHON", str(_DEFAULT_GPU_PYTHON_EXE))).resolve()
+    model_dir = pathlib.Path(os.environ.get("COMPLIANCE_RAG_RERANK_MODEL_DIR", str(_DEFAULT_QWEN3_RERANKER_DIR))).resolve()
     if not py_exe.is_file() or not (model_dir / "model.safetensors").is_file() or not _WORKER_SCRIPT_PATH.is_file():
         return None
     return py_exe, model_dir
@@ -81,7 +81,7 @@ class ManagedLocalGpuRerankServer:
 
     @staticmethod
     def _idle_ttl_sec() -> float:
-        raw = os.environ.get("RAG8_RERANK_IDLE_TTL_SEC", "60").strip()
+        raw = os.environ.get("COMPLIANCE_RAG_RERANK_IDLE_TTL_SEC", "60").strip()
         try:
             return max(5.0, float(raw))
         except ValueError:
@@ -189,7 +189,7 @@ class ManagedLocalGpuRerankServer:
         if self._watchdog_started:
             return
         self._watchdog_started = True
-        t = threading.Thread(target=self._watchdog_loop, name="rag8-gpu-rerank-ttl", daemon=True)
+        t = threading.Thread(target=self._watchdog_loop, name="compliancerag-gpu-rerank-ttl", daemon=True)
         t.start()
 
     def _watchdog_loop(self) -> None:

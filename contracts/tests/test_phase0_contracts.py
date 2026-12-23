@@ -99,7 +99,7 @@ def test_live_omega_ir_and_rag_retrieval_compatibility() -> None:
     conn = sqlite3.connect(":memory:")
     conn.executescript(SCHEMA_KB)
 
-    # Verify omega_ir additive schema check & canonical batch upsert work directly on RAG-8 schema_kb.sql
+    # Verify omega_ir additive schema check & canonical batch upsert work directly on ComplianceRAG schema_kb.sql
     omega_ir.ensure_canonical_sqlite_schema(conn)
     doc = omega_ir.DocumentRecord(
         doc_id="doc_gb30871_2022",
@@ -147,7 +147,7 @@ def test_live_omega_ir_and_rag_retrieval_compatibility() -> None:
     alert_row = conn.execute("SELECT review_status FROM quality_alerts WHERE alert_id = 'al_gb30871_p12'").fetchone()
     assert alert_row == ("PENDING",)
 
-    # Verify lossless Pydantic conversion between omega_ir models and RAG-8 models
+    # Verify lossless Pydantic conversion between omega_ir models and ComplianceRAG models
     card = CanonicalClauseCard.model_validate(clause.model_dump())
     assert card.anchor_uri == clause.anchor_uri
     assert card.normative_digest == clause.normative_digest

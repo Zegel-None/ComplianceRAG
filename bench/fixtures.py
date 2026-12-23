@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Non-confidential synthetic fixtures for RAG-8 black-box benchmark Modules B & C.
+"""Non-confidential synthetic fixtures for ComplianceRAG black-box benchmark Modules B & C.
 
 Generates:
 - English SEMI S2 & NFPA 318 standard excerpts

@@ -1,12 +1,12 @@
 // @vitest-environment node
 // Live contract smoke against the real Python mock (contracts/api/mock_server.py).
-// Skipped unless RAG8_LIVE_BASE is set, e.g.:
+// Skipped unless COMPLIANCE_RAG_LIVE_BASE is set, e.g.:
 //   (repo root) python -m uvicorn contracts.api.mock_server:app --host 127.0.0.1 --port 18799
-//   (package)   $env:RAG8_LIVE_BASE="http://127.0.0.1:18799"; npx vitest run src/api/live.contract.test.ts
+//   (package)   $env:COMPLIANCE_RAG_LIVE_BASE="http://127.0.0.1:18799"; npx vitest run src/api/live.contract.test.ts
 import { describe, expect, it } from "vitest";
 import { ApiError, createApiClient } from "./client";
 
-const base = process.env.RAG8_LIVE_BASE;
+const base = process.env.COMPLIANCE_RAG_LIVE_BASE;
 
 describe.skipIf(!base)("live mock_server contract smoke (all 24 routes)", () => {
   const api = createApiClient({ baseUrl: base ?? "" });
@@ -66,11 +66,11 @@ describe.skipIf(!base)("live mock_server contract smoke (all 24 routes)", () => 
 
   it("backup export/restore distinguishes scopes; sandbox status & purge; host picker", async () => {
     const personal = await api.exportBackup("PERSONAL_GENERAL_ONLY", "ent-a");
-    expect(personal.filename).toBe("rag8_personal_general.zip");
+    expect(personal.filename).toBe("compliancerag_personal_general.zip");
     const restored = await api.restoreBackup(personal.blob);
     expect(restored.restored).toBe(true);
     const full = await api.exportBackup("WITH_ENTERPRISE_PRIVATE", "ent-a");
-    expect(full.filename).toBe("rag8_full_ent-a.zip");
+    expect(full.filename).toBe("compliancerag_full_ent-a.zip");
     expect(full.blob.size).toBeGreaterThan(0);
     const st = await api.getSandboxStatus();
     expect(st.ttl_seconds).toBeGreaterThan(0);

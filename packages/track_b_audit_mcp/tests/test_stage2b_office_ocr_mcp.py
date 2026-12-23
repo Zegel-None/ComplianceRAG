@@ -266,7 +266,7 @@ async def test_stage2b_docx_deep_slicing_table_cell_comments_track_changes_and_r
     upd = await engine.update_audit_ledger(
         ldg_id,
         {
-            "author": "RAG-8 审稿专家",
+            "author": "ComplianceRAG 审稿专家",
             "add_findings": [
                 {
                     "slice_id": staged_tbl_slice["slice_id"],
@@ -310,7 +310,7 @@ async def test_stage2b_docx_deep_slicing_table_cell_comments_track_changes_and_r
     assert "ns0:" not in raw_doc_xml and "ns1:" not in raw_doc_xml
     assert "w14:paraId" in raw_doc_xml
     with docx_scalpel.open_session(reviewed_docx.read_bytes()) as check_sess:
-        revs = check_sess.list_revisions(author="RAG-8 审稿专家")
+        revs = check_sess.list_revisions(author="ComplianceRAG 审稿专家")
         assert any(r.type == "insert" and "15m" in (r.text or "") for r in revs)
         assert any(r.type == "delete" and "12m" in (r.text or "") for r in revs)
 
@@ -495,17 +495,17 @@ async def test_stage2b_xlsx_formula_drift_scanned_pdf_ocr_safety_caps_and_ref_ca
 
     big_txt = tmp_path / "oversize.txt"
     big_txt.write_text("A" * 4096, encoding="utf-8")
-    monkeypatch.setenv("RAG8_MAX_AUDIT_FILE_MB", "0.001")
-    with pytest.raises(ValueError, match="RAG8_MAX_AUDIT_FILE_MB"):
+    monkeypatch.setenv("COMPLIANCE_RAG_MAX_AUDIT_FILE_MB", "0.001")
+    with pytest.raises(ValueError, match="COMPLIANCE_RAG_MAX_AUDIT_FILE_MB"):
         parse_draft_file(big_txt)
-    monkeypatch.delenv("RAG8_MAX_AUDIT_FILE_MB")
+    monkeypatch.delenv("COMPLIANCE_RAG_MAX_AUDIT_FILE_MB")
 
     many_lines = tmp_path / "many_slices.txt"
     many_lines.write_text("\n".join(f"第{i}条 测试切片" for i in range(1, 25)), encoding="utf-8")
-    monkeypatch.setenv("RAG8_MAX_AUDIT_SLICES", "10")
-    with pytest.raises(ValueError, match="RAG8_MAX_AUDIT_SLICES"):
+    monkeypatch.setenv("COMPLIANCE_RAG_MAX_AUDIT_SLICES", "10")
+    with pytest.raises(ValueError, match="COMPLIANCE_RAG_MAX_AUDIT_SLICES"):
         parse_draft_file(many_lines)
-    monkeypatch.delenv("RAG8_MAX_AUDIT_SLICES")
+    monkeypatch.delenv("COMPLIANCE_RAG_MAX_AUDIT_SLICES")
     engine.close()
 
 

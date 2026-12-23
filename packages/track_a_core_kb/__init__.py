@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""RAG-8 Track A: Core Compliance Knowledge Base powered by `omega-ir v1.2`, `RAG-OCR`, `RAG-Office`, & `RAG-Retrieval`."""
+"""ComplianceRAG Track A: Core Compliance Knowledge Base powered by `omega-ir v1.2`, `RAG-OCR`, `RAG-Office`, & `RAG-Retrieval`."""
 
 from __future__ import annotations
 

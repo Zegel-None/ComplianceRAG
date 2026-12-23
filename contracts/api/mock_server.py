@@ -355,9 +355,9 @@ class MockWorkbenchGateway:
 
     async def export_backup(self, scope: BackupExportScope, enterprise_id: str | None) -> tuple[str, bytes]:
         name = (
-            "rag8_personal_general.zip"
+            "compliancerag_personal_general.zip"
             if scope == BackupExportScope.PERSONAL_GENERAL_ONLY
-            else f"rag8_full_{enterprise_id or 'all'}.zip"
+            else f"compliancerag_full_{enterprise_id or 'all'}.zip"
         )
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -403,7 +403,7 @@ class MockWorkbenchGateway:
         return PurgeSandboxResponse(purged=True, purged_docs=removed)
 
 
-app = FastAPI(title="RAG-8 Mock Workbench Server", version="2.2.0")
+app = FastAPI(title="ComplianceRAG Mock Workbench Server", version="2.2.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[

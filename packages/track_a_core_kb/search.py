@@ -6,7 +6,7 @@ REDLINES:
 - Zero `list_bookmark_notes` / `citations` / `artifacts` N+1 queries!
 - Full `RAG-Retrieval` Rank-Core v2 (`analyze_query`, `PROFILES`, `fuse_rrf`, `rerank_stage`,
   `TieredQwen3Reranker`, `_compute_structural_prior`, `decide_abstain` `AbstainGate`) while
-  preserving all RAG-8 compliance gates (`is_enabled`, `is_muted`, `doc_role`, tenant isolation,
+  preserving all ComplianceRAG compliance gates (`is_enabled`, `is_muted`, `doc_role`, tenant isolation,
   `ACTIVE/SUPERSEDED` + explicit repealed fallback, GB/T 2260 region cascade, `CN_ONLY/INTL_ONLY/DUAL_COMPARE`).
 """
 
@@ -93,7 +93,7 @@ class HybridKbSearchEngine:
         self.kb = kb
         self.lance = lance
         self.workbench_port = workbench_port
-        raw_rr = rerank_url or os.environ.get("RAG8_RERANK_URL")
+        raw_rr = rerank_url or os.environ.get("COMPLIANCE_RAG_RERANK_URL")
         self.rerank_base_url = normalize_openai_base_url(raw_rr)
 
     def _build_enterprise_summary(
@@ -328,7 +328,7 @@ class HybridKbSearchEngine:
                 abstain_reasons=[],
             )
 
-        # 5. Hydrate candidate parent cards in ONE batched SQL query & apply RAG-8 upper-layer compliance gates
+        # 5. Hydrate candidate parent cards in ONE batched SQL query & apply ComplianceRAG upper-layer compliance gates
         card_map = self._fetch_candidate_cards([c.clause_id for c in fused_cands])
         domestic_cands: list[Candidate] = []
         intl_cands: list[Candidate] = []
@@ -654,7 +654,7 @@ class HybridKbSearchEngine:
 
         reranked, rerank_tel = rerank_stage(cands, analysis, profile, reranker, top_k=top_k)
         if rerank_tel.get("degraded") and require_real_engines():
-            raise RuntimeError(f"TieredQwen3Reranker failed under RAG8_REQUIRE_REAL_ENGINES=1: {rerank_tel.get('notice')}")
+            raise RuntimeError(f"TieredQwen3Reranker failed under COMPLIANCE_RAG_REQUIRE_REAL_ENGINES=1: {rerank_tel.get('notice')}")
 
         sig = parse_query_structural_signals(analysis.raw or analysis.normalized)
         lit_tokens = _extract_literal_symbol_tokens(analysis.raw or analysis.normalized)

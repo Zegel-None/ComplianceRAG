@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Stage 2A Real-Engine Integration Tests under `RAG8_REQUIRE_REAL_ENGINES=1`.
+"""Stage 2A Real-Engine Integration Tests under `COMPLIANCE_RAG_REQUIRE_REAL_ENGINES=1`.
 
 Verifies all 4 real local engines end-to-end with zero stubs/pseudo-vectors:
 1. `omega-ir v1.2` hashing delegation, 9 structured SQLite tables, and cross-page pure-table continuation binding.
@@ -57,7 +57,7 @@ def _set_word_numpr(paragraph: Any, *, num_id: int = 1, ilvl: int = 0) -> None:
 def test_stage2a_zero_agpl_zero_pseudo_vectors_and_anti_cheat_guard(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("RAG8_REQUIRE_REAL_ENGINES", "1")
+    monkeypatch.setenv("COMPLIANCE_RAG_REQUIRE_REAL_ENGINES", "1")
 
     # 1. Verify 1024-dim schema & preserved integration_server exports, with pseudo-vectors physically deleted
     assert lance_mod.DEFAULT_EMBED_DIM == 1024
@@ -85,7 +85,7 @@ def test_stage2a_zero_agpl_zero_pseudo_vectors_and_anti_cheat_guard(
         assert "import fitz" not in src, f"Forbidden import in {py_file}"
 
     # 4. Anti-cheat hard failure when upstream engine binary/python is missing
-    monkeypatch.setenv("RAG8_OCR_PYTHON", str(repo_root / "_missing_python_.exe"))
+    monkeypatch.setenv("COMPLIANCE_RAG_OCR_PYTHON", str(repo_root / "_missing_python_.exe"))
     with pytest.raises(FileNotFoundError):
         resolve_rag_ocr_paths()
 
@@ -95,7 +95,7 @@ async def test_stage2a_real_rag_ocr_hard_corpus_figures_crops_overlays_and_zero_
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("RAG8_REQUIRE_REAL_ENGINES", "1")
+    monkeypatch.setenv("COMPLIANCE_RAG_REQUIRE_REAL_ENGINES", "1")
     ocr_repo, _ = resolve_rag_ocr_paths()
     hard_dir = ocr_repo / "难题集"
     assert hard_dir.is_dir(), f"Expected real RAG-OCR hard corpus at {hard_dir}"
@@ -184,7 +184,7 @@ async def test_stage2a_rag_office_docx_xlsx_and_pure_table_continuation_page(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("RAG8_REQUIRE_REAL_ENGINES", "1")
+    monkeypatch.setenv("COMPLIANCE_RAG_REQUIRE_REAL_ENGINES", "1")
     svc = CoreKbService(tmp_path / "ws_stage2a_office")
     try:
         # 1) DOCX with <w:numPr> automatic numbering + OMML superscript formula + Word table + header/footer noise
@@ -329,7 +329,7 @@ async def test_stage2a_qwen3_1024_cross_lingual_chemical_alias_bridge_abstain_an
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("RAG8_REQUIRE_REAL_ENGINES", "1")
+    monkeypatch.setenv("COMPLIANCE_RAG_REQUIRE_REAL_ENGINES", "1")
     svc = CoreKbService(tmp_path / "ws_stage2a_ret")
     try:
         # 1) Novel cross-lingual pair completely outside old deleted 10-concept dictionary
@@ -435,8 +435,8 @@ async def test_stage2a_qwen3_1024_cross_lingual_chemical_alias_bridge_abstain_an
     finally:
         svc.close()
 
-    # F) Explicit `RAG8_RETRIEVAL_PROFILE=cpu_lexical` mode (Rank-Core v2 Tantivy dual-field Jieba BM25 + FTS5 trigram)
-    monkeypatch.setenv("RAG8_RETRIEVAL_PROFILE", "cpu_lexical")
+    # F) Explicit `COMPLIANCE_RAG_RETRIEVAL_PROFILE=cpu_lexical` mode (Rank-Core v2 Tantivy dual-field Jieba BM25 + FTS5 trigram)
+    monkeypatch.setenv("COMPLIANCE_RAG_RETRIEVAL_PROFILE", "cpu_lexical")
     svc_lex = CoreKbService(tmp_path / "ws_stage2a_lex")
     try:
         await svc_lex.start_batch_ingest(

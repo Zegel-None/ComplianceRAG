@@ -116,9 +116,9 @@ def export_kb_backup_zip(
             zf.writestr("enterprise_private_notes.json", json.dumps(private_notes, ensure_ascii=False, indent=2))
 
     filename = (
-        "rag8_personal_general.zip"
+        "compliancerag_personal_general.zip"
         if scope == BackupExportScope.PERSONAL_GENERAL_ONLY
-        else f"rag8_full_{enterprise_id or 'all'}.zip"
+        else f"compliancerag_full_{enterprise_id or 'all'}.zip"
     )
     return filename, buf.getvalue()
 

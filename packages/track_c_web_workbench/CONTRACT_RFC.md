@@ -5,7 +5,7 @@
 
 ## RFC-C00 端点计数口径
 - 任务单写「15 个端点」，但 `routes_stub.py` / `openapi.json` 实为 **17 个 operation**（含 `GET /reader/raw-pdf/{doc_id}`、`GET+PUT /notes` 等）。
-- 前端已全部绑定 17 个；`src/api/client.test.ts` 用 `openapi.json` 做双向全等校验 + 类型层对 `Rag8ApiEndpoints` 穷尽校验。
+- 前端已全部绑定 17 个；`src/api/client.test.ts` 用 `openapi.json` 做双向全等校验 + 类型层对 `ComplianceRagApiEndpoints` 穷尽校验。
 
 ## RFC-C01 文档启停（面板 1「启停」）
 - 现状：只有 `GET /api/v1/docs` 与 `DELETE /api/v1/docs/{doc_id}`（墓碑删除），**无启用/停用**。

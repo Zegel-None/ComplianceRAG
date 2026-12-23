@@ -30,7 +30,7 @@ export type {
   OcrAnomalyItem,
   OverlayBox,
   PurgeSandboxResponse,
-  Rag8ApiEndpoints,
+  ComplianceRagApiEndpoints,
   ReaderLookupResponse,
   ReconstructPreviewResponse,
   ResolveAlertResponse,

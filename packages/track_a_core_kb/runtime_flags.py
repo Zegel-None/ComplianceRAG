@@ -19,15 +19,15 @@ JOB_OBJECT_EXTENDED_LIMIT_INFO_CLASS = 9
 
 
 def require_real_engines() -> bool:
-    """Return True when `RAG8_REQUIRE_REAL_ENGINES=1` enforces zero silent fallback."""
-    return os.environ.get("RAG8_REQUIRE_REAL_ENGINES", "0").strip().lower() in ("1", "true", "yes")
+    """Return True when `COMPLIANCE_RAG_REQUIRE_REAL_ENGINES=1` enforces zero silent fallback."""
+    return os.environ.get("COMPLIANCE_RAG_REQUIRE_REAL_ENGINES", "0").strip().lower() in ("1", "true", "yes")
 
 
 def force_cpu_only() -> bool:
-    """Return True when `RAG8_FORCE_CPU=1` (or an explicit `cpu_*` retrieval profile) disables CUDA inference."""
-    if os.environ.get("RAG8_FORCE_CPU", "0").strip().lower() in ("1", "true", "yes"):
+    """Return True when `COMPLIANCE_RAG_FORCE_CPU=1` (or an explicit `cpu_*` retrieval profile) disables CUDA inference."""
+    if os.environ.get("COMPLIANCE_RAG_FORCE_CPU", "0").strip().lower() in ("1", "true", "yes"):
         return True
-    prof = os.environ.get("RAG8_RETRIEVAL_PROFILE", "").strip().lower()
+    prof = os.environ.get("COMPLIANCE_RAG_RETRIEVAL_PROFILE", "").strip().lower()
     return prof in ("cpu_lexical", "cpu_dense")
 
 
@@ -52,23 +52,23 @@ def probe_nvidia_cuda_available() -> tuple[bool, str]:
 
 
 def get_hardware_profile() -> HardwareProfileName:
-    """Resolve `RAG8_HARDWARE_PROFILE` (default `'8gb_dgpu'`)."""
-    raw = os.environ.get("RAG8_HARDWARE_PROFILE", "8gb_dgpu").strip().lower()
+    """Resolve `COMPLIANCE_RAG_HARDWARE_PROFILE` (default `'8gb_dgpu'`)."""
+    raw = os.environ.get("COMPLIANCE_RAG_HARDWARE_PROFILE", "8gb_dgpu").strip().lower()
     if raw in ("16gb_uma", "8gb_dgpu", "16gb_dgpu"):
         return raw  # type: ignore[return-value]
     if require_real_engines() and raw:
-        raise ValueError(f"Invalid RAG8_HARDWARE_PROFILE={raw!r}; expected 16gb_uma, 8gb_dgpu, or 16gb_dgpu")
+        raise ValueError(f"Invalid COMPLIANCE_RAG_HARDWARE_PROFILE={raw!r}; expected 16gb_uma, 8gb_dgpu, or 16gb_dgpu")
     return "8gb_dgpu"
 
 
 def get_retrieval_profile_override() -> str | None:
-    """Return explicit `RAG8_RETRIEVAL_PROFILE` (`cpu_lexical` / `cpu_dense` / `gpu_dense`) if configured."""
-    raw = os.environ.get("RAG8_RETRIEVAL_PROFILE", "").strip().lower()
+    """Return explicit `COMPLIANCE_RAG_RETRIEVAL_PROFILE` (`cpu_lexical` / `cpu_dense` / `gpu_dense`) if configured."""
+    raw = os.environ.get("COMPLIANCE_RAG_RETRIEVAL_PROFILE", "").strip().lower()
     if not raw:
         return None
     if raw not in ("cpu_lexical", "cpu_dense", "gpu_dense"):
         raise ValueError(
-            f"Invalid RAG8_RETRIEVAL_PROFILE={raw!r}; expected 'cpu_lexical', 'cpu_dense', or 'gpu_dense'"
+            f"Invalid COMPLIANCE_RAG_RETRIEVAL_PROFILE={raw!r}; expected 'cpu_lexical', 'cpu_dense', or 'gpu_dense'"
         )
     return raw
 

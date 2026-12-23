@@ -1,6 +1,6 @@
 # 第 0 步全局只读代码契约包（Part A）：双库物理隔离 SQL Schema 与 Python Pydantic / Protocol 契约（v2.1 兼容 omega-ir v1.2 & RAG-Retrieval 定稿版）
 
-> **落盘目标目录**：`D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini\RAG-8\contracts\`
+> **落盘目标目录**：`D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini\ComplianceRAG\contracts\`
 > 本契约包已与已落盘并通过自动化实测的 `contracts/` 代码 100% 字节级同步：
 > 1. `schema_kb.sql` 100% 增量超集兼容本机 `omega-ir v1.2`（`documents`、`clauses`、`quality_alerts`、`override_ops`、`citations` 等表及 `omega://...` `anchor_uri`）与 `RAG-Retrieval`（`search_probes` 1:1 对齐 `IndexedChunk` / LanceDB `RAG_CHUNKS_SCHEMA`）；
 > 2. 锁定一期 `3+1` 分体裁机械适配器框架（`NAT_STANDARD`、`STATUTE_LAW`、`SDS_16SEC` + `GENERIC_FALLBACK`）及“上层完整语义卡片（`clauses`）+ 下层细粒度检索探针（`search_probes`）”双层结构与 `normative_digest` / `meta_hash` 双哈希分离；
@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS ingest_jobs (
     finished_at INTEGER
 );
 
--- Superset of omega-ir `documents` (all RAG-8 additive columns carry defaults for zero-friction upstream upsert)
+-- Superset of omega-ir `documents` (all ComplianceRAG additive columns carry defaults for zero-friction upstream upsert)
 CREATE TABLE IF NOT EXISTS documents (
     doc_id TEXT PRIMARY KEY,
     corpus_layer TEXT NOT NULL DEFAULT 'L2' CHECK (length(trim(corpus_layer)) > 0),
@@ -283,7 +283,7 @@ CREATE TABLE IF NOT EXISTS page_manifests (
     PRIMARY KEY (doc_id, page_no)
 ) WITHOUT ROWID;
 
--- Superset of omega-ir `quality_alerts` (serves directly as RAG-8 OCR anomaly review queue)
+-- Superset of omega-ir `quality_alerts` (serves directly as ComplianceRAG OCR anomaly review queue)
 CREATE TABLE IF NOT EXISTS quality_alerts (
     alert_id TEXT PRIMARY KEY,
     doc_id TEXT NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
@@ -474,7 +474,7 @@ class BackupExportScope(StrEnum):
     WITH_ENTERPRISE_PRIVATE = "WITH_ENTERPRISE_PRIVATE"
 
 
-# Default mapping from RAG-8 (doc_role, authority_tier) -> omega-ir corpus_layer
+# Default mapping from ComplianceRAG (doc_role, authority_tier) -> omega-ir corpus_layer
 AUTHORITY_TO_CORPUS_LAYER: dict[AuthorityTier, str] = {
     AuthorityTier.STATUTE_MANDATORY: "L2",
     AuthorityTier.TECH_RECOMMENDED: "L3",
@@ -516,7 +516,7 @@ class _OpenContractModel(BaseModel):
 
 
 class DocumentMetaRecord(_OpenContractModel):
-    """Superset of omega-ir `DocumentRecord` with RAG-8 role, adapter, and region tags."""
+    """Superset of omega-ir `DocumentRecord` with ComplianceRAG role, adapter, and region tags."""
     doc_id: str
     corpus_layer: str = "L2"
     norm_std_code: str = "UNKNOWN_STD"

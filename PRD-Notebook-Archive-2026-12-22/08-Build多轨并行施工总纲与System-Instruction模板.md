@@ -1,6 +1,6 @@
-# 全行业本地合规知识引擎（RAG-8）— 多轨并行施工总纲与 System Instruction 模板（v2.1 极简版）
+# 全行业本地合规知识引擎（ComplianceRAG）— 多轨并行施工总纲与 System Instruction 模板（v2.1 极简版）
 
-> **文档用途**：面向多窗口并行编码的顶层目录拓扑、三轨任务切分与直接可复制的 `System Instruction` 模板。工作区根目录统一锁定为 `D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini\RAG-8`。
+> **文档用途**：面向多窗口并行编码的顶层目录拓扑、三轨任务切分与直接可复制的 `System Instruction` 模板。工作区根目录统一锁定为 `D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini\ComplianceRAG`。
 
 ---
 
@@ -17,7 +17,7 @@
 ## 二、 工程物理目录拓扑
 
 ```text
-D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini\RAG-8\
+D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini\ComplianceRAG\
 ├── PRD-Notebook-Archive-2026-12-22\   # v2.1 极简定稿文档与契约母本 (01~10)
 ├── contracts\                         # 【第0步单线锁定】全局只读代码契约 + Mock 服务
 │   ├── __init__.py
@@ -64,12 +64,12 @@ D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini\RAG-8\
 [BUILD WORKER RULES — LOCAL MCP]
 1. Local-Only: Mounted local MCP tools ONLY. NEVER call AI Studio remote tools, kill MCP children, or stop/restart edge-3006 (emit [[SUPERVISOR_BLOCKED: need host to restart edge-3006]]).
 2. Graph & AST First: Batch calls. Use `codebase_map`/`locate_symbol`/`inspect_symbol_and_callers`/`file_skeleton`/`ast_search` BEFORE `read_lines`. Edit via `edit_file`/`write_file` (clear `[LINT-GUARD]`); run cmds via `ctx_execute`, spills via `ctx_search`.
-3. Pre-Commit & Sentinel: Before EVERY `git commit`, pass `stage-gate.mjs --target . --profile quick`, run `codegraph sync --no-color && srclight index --no-embed`, and call `codebase_map({"focus_repo":"RAG-8"})` (no `git push`). End with [[SUPERVISOR_DONE]] (or [[SUPERVISOR_BLOCKED: reason]]).
+3. Pre-Commit & Sentinel: Before EVERY `git commit`, pass `stage-gate.mjs --target . --profile quick`, run `codegraph sync --no-color && srclight index --no-embed`, and call `codebase_map({"focus_repo":"ComplianceRAG"})` (no `git push`). End with [[SUPERVISOR_DONE]] (or [[SUPERVISOR_BLOCKED: reason]]).
 
-=== ACTIVE_PROJECT: RAG-8 (D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini) ===
+=== ACTIVE_PROJECT: ComplianceRAG (D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini) ===
 - 轨道：Track A（可换 B/C/Integration）
-- 可写：`RAG-8\packages\track_a_core_kb\`
-- 只读：`RAG-8\{contracts,PRD-Notebook-Archive-2026-12-22}`、`omega-ir`/`RAG-OCR`/`RAG-Retrieval`/`RAG-Office`
+- 可写：`ComplianceRAG\packages\track_a_core_kb\`
+- 只读：`ComplianceRAG\{contracts,PRD-Notebook-Archive-2026-12-22}`、`omega-ir`/`RAG-OCR`/`RAG-Retrieval`/`RAG-Office`
 - 自验：`pytest packages/track_a_core_kb/tests -q`
 红线：1)禁改`contracts/`、他轨及上游仓；表(`documents`/`clauses`/`search_probes`/`quality_alerts`/`override_ops`)与接口依`contracts/`，扩展写`CONTRACT_RFC.md`，补单测更<=60行`HANDOFF.md`。2)零预置数据、零LLM改写；一期`3+1`机械适配(`NAT_STANDARD`/`STATUTE_LAW`/`SDS_16SEC`+`GENERIC_FALLBACK`)双层落库(`normative_digest`/`meta_hash`双哈希)单标尺检索，异常页入`quality_alerts`。3)MCP对`kb_store`只读，草稿入TTL`ephemeral_sandbox.db`；`CORP_ACTIVE_RULE`必绑`enterprise_id`；通用备份与搜索词脱敏。
 ```
@@ -83,7 +83,7 @@ D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini\RAG-8\
 pytest contracts/tests/test_phase0_contracts.py -q
 node /d/Agent-Studio/gemigravity-mcp-harness/local-runtime/engines/stage-gate.mjs --target . --profile quick
 
-# 2. 【每次 git commit 前必做】同步更新本地 AST 代码图谱与符号索引（并在 MCP 中调用 codebase_map({"focus_repo": "RAG-8"}) 核验新鲜度）
+# 2. 【每次 git commit 前必做】同步更新本地 AST 代码图谱与符号索引（并在 MCP 中调用 codebase_map({"focus_repo": "ComplianceRAG"}) 核验新鲜度）
 codegraph sync --no-color && srclight index --no-embed
 
 # 3. 确认 .codegraph/ 与 .srclight/ 未进入暂存区后提交

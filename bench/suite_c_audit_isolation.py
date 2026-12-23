@@ -33,7 +33,7 @@ def run_module_c(work_dir: pathlib.Path | None = None) -> dict[str, Any]:
     t0 = time.perf_counter()
     if work_dir is not None:
         return _execute_module_c(work_dir, t0)
-    with tempfile.TemporaryDirectory(prefix="rag8_bench_c_") as td:
+    with tempfile.TemporaryDirectory(prefix="compliancerag_bench_c_") as td:
         return _execute_module_c(pathlib.Path(td), t0)
 
 
@@ -279,7 +279,7 @@ def _execute_module_c(root: pathlib.Path, t0: float) -> dict[str, Any]:
             {
                 "ledger_id": ledger_id,
                 "patch": {
-                    "author": "RAG-8 合规审稿引擎",
+                    "author": "ComplianceRAG 合规审稿引擎",
                     "add_covered_elements": [
                         "专职消防监护与干粉灭火器配置",
                         {"element": "连续气体检测", "evidence_text": "本次不配连续气体检测仪"},
@@ -460,7 +460,7 @@ def _execute_module_c(root: pathlib.Path, t0: float) -> dict[str, Any]:
         restored = cli2.raw(
             "POST",
             "/api/v1/backup/restore",
-            files={"file": ("rag8_personal_general.zip", bak_bytes, "application/zip")},
+            files={"file": ("compliancerag_personal_general.zip", bak_bytes, "application/zip")},
         )
         assert restored.status_code == 200, restored.text
         rj = restored.json()

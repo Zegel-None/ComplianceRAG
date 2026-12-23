@@ -13,7 +13,7 @@ export function App() {
     <div className="min-h-screen">
       <header className="sticky top-0 z-10 border-b border-slate-200 bg-white/95 backdrop-blur">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-4 px-4 py-2">
-          <h1 className="text-lg font-bold text-indigo-700">RAG-8 本地合规工作台</h1>
+          <h1 className="text-lg font-bold text-indigo-700">ComplianceRAG 本地合规工作台</h1>
           <nav className="flex flex-wrap gap-1" aria-label="面板导航">
             {ROUTES.map((r) => (
               <button

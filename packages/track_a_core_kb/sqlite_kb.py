@@ -633,7 +633,7 @@ class SqliteKbStore:
                 self.conn.execute(
                     "INSERT OR REPLACE INTO handoff_manifests (handoff_id, doc_id, schema_version, producer_name, "
                     "producer_version, capabilities_json, telemetry_json, retrieval_hints_json, extensions_json, created_at) "
-                    "VALUES (?, ?, '1.2', 'rag8-track-a', '2.2.0', ?, '{}', '{}', '{}', ?)",
+                    "VALUES (?, ?, '1.2', 'compliancerag-track-a', '2.2.0', ?, '{}', '{}', '{}', ?)",
                     (
                         f"{doc.doc_id}::hoff_native",
                         doc.doc_id,

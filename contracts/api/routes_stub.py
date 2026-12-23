@@ -149,7 +149,7 @@ class WorkbenchApiProtocol(Protocol):
 
 
 def build_workbench_router(gw: WorkbenchApiProtocol) -> APIRouter:
-    router = APIRouter(prefix="/api/v1", tags=["RAG-8-Workbench"])
+    router = APIRouter(prefix="/api/v1", tags=["ComplianceRAG-Workbench"])
 
     @router.post("/ingest/batch", response_model=IngestJobStatus)
     async def ingest_batch(req: BatchIngestRequest) -> IngestJobStatus:
@@ -324,7 +324,7 @@ def export_openapi_schema(output_path: Path) -> None:
 
             return _noop
 
-    app = FastAPI(title="RAG-8 Compliance Workbench API", version="2.2.0")
+    app = FastAPI(title="ComplianceRAG Compliance Workbench API", version="2.2.0")
     app.include_router(build_workbench_router(cast(WorkbenchApiProtocol, _Stub())))
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(

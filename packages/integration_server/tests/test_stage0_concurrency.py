@@ -16,7 +16,7 @@ from typing import Any
 
 import httpx
 import pytest
-from _support import Rag8Client, make_fake_workbench_dist, make_gb50016_pdf
+from _support import ComplianceRagClient, make_fake_workbench_dist, make_gb50016_pdf
 
 from contracts.py.enums import AuditReviewMode, BackupExportScope, SubmissionKind
 from contracts.py.models import EphemeralStageRequest
@@ -34,7 +34,7 @@ async def test_concurrent_background_ingest_10_mcp_requests_and_sandbox_sweep(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Force start_batch_ingest to return immediately after background submission so ingest runs concurrently with /mcp.
-    monkeypatch.setenv("RAG8_INGEST_SYNC_WAIT_MS", "1")
+    monkeypatch.setenv("COMPLIANCE_RAG_INGEST_SYNC_WAIT_MS", "1")
 
     cfg = IntegrationSettings(
         data_dir=tmp_path / "data",
@@ -44,7 +44,7 @@ async def test_concurrent_background_ingest_10_mcp_requests_and_sandbox_sweep(
     )
     app = create_app(cfg)
     rt = build_runtime(cfg)
-    app.state.rag8 = rt
+    app.state.compliancerag = rt
 
     try:
         transport = httpx.ASGITransport(app=app)
@@ -249,11 +249,11 @@ async def test_sandbox_read_has_no_vacuum_and_supplement_extends_root_ttl(tmp_pa
 
 
 def test_context_ping_short_circuit_and_hotfix_preserves_subprobes(
-    rag8: Rag8Client,
+    compliancerag: ComplianceRagClient,
     tmp_path: pathlib.Path,
 ) -> None:
     # 1. Setup 2 enterprises + private/general notes + OPEN_TODOs
-    rag8.api(
+    compliancerag.api(
         "PUT",
         "/enterprises",
         json={
@@ -264,7 +264,7 @@ def test_context_ping_short_circuit_and_hotfix_preserves_subprobes(
             "background_note": "企业一专属厂务背景备注",
         },
     )
-    rag8.api(
+    compliancerag.api(
         "PUT",
         "/enterprises",
         json={
@@ -274,9 +274,9 @@ def test_context_ping_short_circuit_and_hotfix_preserves_subprobes(
             "background_note": "企业二机密背景",
         },
     )
-    rag8.api("POST", "/enterprises/ent_1/activate")
+    compliancerag.api("POST", "/enterprises/ent_1/activate")
 
-    rag8.api(
+    compliancerag.api(
         "PUT",
         "/notes",
         json={
@@ -287,7 +287,7 @@ def test_context_ping_short_circuit_and_hotfix_preserves_subprobes(
             "todo_status": "OPEN_TODO",
         },
     )
-    rag8.api(
+    compliancerag.api(
         "PUT",
         "/notes",
         json={
@@ -297,7 +297,7 @@ def test_context_ping_short_circuit_and_hotfix_preserves_subprobes(
             "todo_status": "OPEN_TODO",
         },
     )
-    rag8.api(
+    compliancerag.api(
         "PUT",
         "/notes",
         json={
@@ -308,7 +308,7 @@ def test_context_ping_short_circuit_and_hotfix_preserves_subprobes(
             "todo_status": "DONE",
         },
     )
-    rag8.api(
+    compliancerag.api(
         "PUT",
         "/notes",
         json={
@@ -320,9 +320,9 @@ def test_context_ping_short_circuit_and_hotfix_preserves_subprobes(
         },
     )
 
-    ro_embeds_before = rag8.runtime.ro_kb.lance.embedder.call_count
-    ctx = rag8.tool("get_active_enterprise_context")
-    assert rag8.runtime.ro_kb.lance.embedder.call_count == ro_embeds_before  # Short-circuited before LanceDB!
+    ro_embeds_before = compliancerag.runtime.ro_kb.lance.embedder.call_count
+    ctx = compliancerag.tool("get_active_enterprise_context")
+    assert compliancerag.runtime.ro_kb.lance.embedder.call_count == ro_embeds_before  # Short-circuited before LanceDB!
     assert ctx["enterprise_id"] == "ent_1"
     assert ctx["background_note"] == "企业一专属厂务背景备注"
     assert {n["note_id"] for n in ctx["open_todos"]} == {"todo_ent1", "todo_gen"}
@@ -351,9 +351,9 @@ def test_context_ping_short_circuit_and_hotfix_preserves_subprobes(
         "| 厂房类别 | 最小间距 |\n| --- | --- |\n| 甲类厂房特殊工段 | 50m |\n",
         encoding="utf-8",
     )
-    rag8.api("POST", "/ingest/batch", json={"folder_or_file_paths": [str(law_file), str(sds_file), str(tbl_std)]})
+    compliancerag.api("POST", "/ingest/batch", json={"folder_or_file_paths": [str(law_file), str(sds_file), str(tbl_std)]})
 
-    kb_conn = rag8.runtime.kb.kb.conn
+    kb_conn = compliancerag.runtime.kb.kb.conn
     for clause_path, expected_sub_kind in (
         ("第24条", "statute_paragraph"),
         ("sec_08", "sds_section_prop"),
@@ -372,7 +372,7 @@ def test_context_ping_short_circuit_and_hotfix_preserves_subprobes(
 
         # Apply hotfix on parent clause
         patched = f"{row['body_text']}（热修校验标记-{clause_path}）"
-        rag8.api(
+        compliancerag.api(
             "POST",
             "/reader/hotfix",
             json={"clause_id": cid, "anchor_uri": str(row["anchor_uri"]), "op_type": "TEXT_FIX", "patched_text": patched},
@@ -386,7 +386,7 @@ def test_context_ping_short_circuit_and_hotfix_preserves_subprobes(
         ]
         # Verify LanceDB also kept sub-probes
         lance_rows = (
-            rag8.runtime.kb.lance.table.search()
+            compliancerag.runtime.kb.lance.table.search()
             .where(f"clause_id = '{cid}'", prefilter=True)
             .limit(20)
             .to_list()
@@ -394,7 +394,7 @@ def test_context_ping_short_circuit_and_hotfix_preserves_subprobes(
         assert {r["chunk_id"] for r in lance_rows} >= {f"{cid}::p0", *(r["chunk_id"] for r in sub_before)}
 
     # Also verify replay_existing_overrides refreshes clauses_fts_trigram & preserves sub-probes
-    _, backup_zip = asyncio.run(rag8.runtime.kb.export_backup(BackupExportScope.PERSONAL_GENERAL_ONLY))
+    _, backup_zip = asyncio.run(compliancerag.runtime.kb.export_backup(BackupExportScope.PERSONAL_GENERAL_ONLY))
     from contracts.py.models import BatchIngestRequest
     from packages.track_a_core_kb import CoreKbService
 
@@ -416,7 +416,7 @@ def test_context_ping_short_circuit_and_hotfix_preserves_subprobes(
 
 
 def test_vault_snapshot_survives_external_delete_and_supports_pdf_range(
-    rag8: Rag8Client,
+    compliancerag: ComplianceRagClient,
     tmp_path: pathlib.Path,
     settings: IntegrationSettings,
 ) -> None:
@@ -426,9 +426,9 @@ def test_vault_snapshot_survives_external_delete_and_supports_pdf_range(
     make_gb50016_pdf(ext_pdf)
     original_bytes = ext_pdf.read_bytes()
 
-    job = rag8.api("POST", "/ingest/batch", json={"folder_or_file_paths": [str(ext_pdf)]})
+    job = compliancerag.api("POST", "/ingest/batch", json={"folder_or_file_paths": [str(ext_pdf)]})
     assert job["job_status"] == "COMPLETED"
-    docs = rag8.api("GET", "/docs")
+    docs = compliancerag.api("GET", "/docs")
     doc_id = docs[0]["doc_id"]
 
     vault_files = list((settings.data_dir / "vault" / doc_id).glob("*.pdf"))
@@ -439,14 +439,14 @@ def test_vault_snapshot_survives_external_delete_and_supports_pdf_range(
     assert not ext_pdf.exists()
 
     # Full GET still succeeds from managed vault
-    full_resp = rag8.http.get(f"/api/v1/reader/raw-pdf/{doc_id}")
+    full_resp = compliancerag.http.get(f"/api/v1/reader/raw-pdf/{doc_id}")
     assert full_resp.status_code == 200
     assert full_resp.headers["content-type"] == "application/pdf"
     assert full_resp.headers.get("accept-ranges") == "bytes"
     assert full_resp.content == original_bytes
 
     # HTTP Range request (used by pdf.js streaming chunk loader) returns 206 Partial Content
-    range_resp = rag8.http.get(f"/api/v1/reader/raw-pdf/{doc_id}", headers={"Range": "bytes=0-31"})
+    range_resp = compliancerag.http.get(f"/api/v1/reader/raw-pdf/{doc_id}", headers={"Range": "bytes=0-31"})
     assert range_resp.status_code == 206
     assert range_resp.headers["content-range"] == f"bytes 0-31/{len(original_bytes)}"
     assert range_resp.content == original_bytes[:32]

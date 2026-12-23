@@ -55,11 +55,11 @@ _FILE_LEVEL_ERROR_HINTS = (
 
 def resolve_rag_ocr_paths() -> tuple[pathlib.Path, pathlib.Path]:
     """Resolve `(ocr_repo_dir, ocr_python_exe)` following strict priority order:
-    1. `RAG8_OCR_REPO` / `RAG8_OCR_PYTHON` environment variables
+    1. `COMPLIANCE_RAG_OCR_REPO` / `COMPLIANCE_RAG_OCR_PYTHON` environment variables
     2. Sibling `_REPO_ROOT.parent / "RAG-OCR"`
     3. Machine fixed path `D:\\Agent-Studio\\Web-MCP-Gemini-GoogleAIbuild\\Gemini\\RAG-OCR`
     """
-    env_repo = os.environ.get("RAG8_OCR_REPO", "").strip()
+    env_repo = os.environ.get("COMPLIANCE_RAG_OCR_REPO", "").strip()
     candidates: list[pathlib.Path] = []
     if env_repo:
         candidates.append(pathlib.Path(env_repo))
@@ -74,11 +74,11 @@ def resolve_rag_ocr_paths() -> tuple[pathlib.Path, pathlib.Path]:
             break
     if ocr_repo is None:
         raise FileNotFoundError(
-            "RAG-OCR repository not found via RAG8_OCR_REPO, sibling directory, or "
+            "RAG-OCR repository not found via COMPLIANCE_RAG_OCR_REPO, sibling directory, or "
             f"{_DEFAULT_FIXED_OCR_REPO}"
         )
 
-    env_py = os.environ.get("RAG8_OCR_PYTHON", "").strip()
+    env_py = os.environ.get("COMPLIANCE_RAG_OCR_PYTHON", "").strip()
     if env_py:
         py_exe = pathlib.Path(env_py).resolve()
     elif os.name == "nt":
@@ -186,7 +186,7 @@ class OcrWorkerBridge:
             env["TRANSFORMERS_OFFLINE"] = "1"
             env["NO_PROXY"] = "*"
 
-            fd, stderr_path = tempfile.mkstemp(prefix="rag8_ocr_worker_", suffix=".log")
+            fd, stderr_path = tempfile.mkstemp(prefix="compliancerag_ocr_worker_", suffix=".log")
             stderr_tmp = os.fdopen(fd, "w+", encoding="utf-8")
             proc = subprocess.Popen(
                 [

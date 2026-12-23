@@ -2,7 +2,7 @@
 
 | 文档属性 | 内容 |
 | :--- | :--- |
-| **项目代号 / 目录** | `RAG-8`（`D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini\RAG-8`） |
+| **项目代号 / 目录** | `ComplianceRAG`（`D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini\ComplianceRAG`） |
 | **版本号** | `v2.1-Slimmed`（2026-12-22 极简底座 + 三大核心体裁机械适配与双层落库框架） |
 | **开源协议** | MIT License（单人单机纯本地优先） |
 | **数据分发定位** | **纯空壳工具（Zero Bundled Data）**——出厂不打包分发任何法规、标准或 SDS 数据，100% 由用户自行批量导入 |

@@ -110,16 +110,16 @@ class ParsedDraftSlice:
 
 
 def _max_audit_file_bytes() -> int:
-    raw_mb = float(os.environ.get("RAG8_MAX_AUDIT_FILE_MB", "64"))
+    raw_mb = float(os.environ.get("COMPLIANCE_RAG_MAX_AUDIT_FILE_MB", "64"))
     if raw_mb <= 0:
-        raise ValueError(f"RAG8_MAX_AUDIT_FILE_MB must be positive, got {raw_mb}")
+        raise ValueError(f"COMPLIANCE_RAG_MAX_AUDIT_FILE_MB must be positive, got {raw_mb}")
     return int(raw_mb * 1024 * 1024)
 
 
 def _max_audit_slices() -> int:
-    max_s = int(os.environ.get("RAG8_MAX_AUDIT_SLICES", "5000"))
+    max_s = int(os.environ.get("COMPLIANCE_RAG_MAX_AUDIT_SLICES", "5000"))
     if max_s <= 0:
-        raise ValueError(f"RAG8_MAX_AUDIT_SLICES must be positive, got {max_s}")
+        raise ValueError(f"COMPLIANCE_RAG_MAX_AUDIT_SLICES must be positive, got {max_s}")
     return max_s
 
 
@@ -127,7 +127,7 @@ def _enforce_slice_cap(slices: list[ParsedDraftSlice], path: pathlib.Path) -> li
     limit = _max_audit_slices()
     if len(slices) > limit:
         raise ValueError(
-            f"Draft slice count ({len(slices)}) exceeds RAG8_MAX_AUDIT_SLICES ({limit}) for {path.name}"
+            f"Draft slice count ({len(slices)}) exceeds COMPLIANCE_RAG_MAX_AUDIT_SLICES ({limit}) for {path.name}"
         )
     return slices
 
@@ -396,7 +396,7 @@ def _slice_docx(path: pathlib.Path, raw_bytes: bytes) -> list[ParsedDraftSlice]:
 
     # Invoke RAG-Office Word parser on repaired archive (handles OA/WPS lowercase zip entries cleanly)
     if repaired_bytes != raw_bytes:
-        with tempfile.TemporaryDirectory(prefix="rag8_docx_norm_") as td:
+        with tempfile.TemporaryDirectory(prefix="compliancerag_docx_norm_") as td:
             norm_path = pathlib.Path(td) / path.name
             norm_path.write_bytes(repaired_bytes)
             env = parse_docx_to_handoff(norm_path, render_preview_html=False)
@@ -667,17 +667,17 @@ def _format_ocr_table_text(tbl: dict[str, Any]) -> str:
 
 
 def _slice_pdf_via_rag_ocr(path: pathlib.Path, sha256: str) -> list[ParsedDraftSlice]:
-    env_ocr_py = os.environ.get("RAG8_OCR_PYTHON", "").strip()
+    env_ocr_py = os.environ.get("COMPLIANCE_RAG_OCR_PYTHON", "").strip()
     ocr_python = pathlib.Path(env_ocr_py) if env_ocr_py else _DEFAULT_RAG_OCR_PYTHON
     if not ocr_python.is_file():
         raise RuntimeError(
             f"Scanned/garbled PDF requires RAG-OCR runtime, but executable was not found: {ocr_python}"
         )
-    profile = os.environ.get("RAG8_OCR_PROFILE", "8gb_dgpu").strip() or "8gb_dgpu"
-    timeout_sec = int(os.environ.get("RAG8_OCR_TIMEOUT_SEC", "300"))
+    profile = os.environ.get("COMPLIANCE_RAG_OCR_PROFILE", "8gb_dgpu").strip() or "8gb_dgpu"
+    timeout_sec = int(os.environ.get("COMPLIANCE_RAG_OCR_TIMEOUT_SEC", "300"))
     creationflags = 0x08000000 if os.name == "nt" else 0
 
-    with tempfile.TemporaryDirectory(prefix="rag8_audit_ocr_") as tmp_dir:
+    with tempfile.TemporaryDirectory(prefix="compliancerag_audit_ocr_") as tmp_dir:
         out_dir = pathlib.Path(tmp_dir) / "ocr_out"
         cmd = [
             str(ocr_python),
@@ -830,7 +830,7 @@ def _slice_pdf(path: pathlib.Path, raw_bytes: bytes, sha256: str) -> list[Parsed
         )
 
     if not native_slices or needs_ocr:
-        require_real = os.environ.get("RAG8_REQUIRE_REAL_ENGINES") == "1"
+        require_real = os.environ.get("COMPLIANCE_RAG_REQUIRE_REAL_ENGINES") == "1"
         try:
             ocr_slices = _slice_pdf_via_rag_ocr(path, sha256)
             if ocr_slices:
@@ -873,7 +873,7 @@ def parse_draft_file(file_path: str | pathlib.Path) -> tuple[str, list[ParsedDra
     file_size = path.stat().st_size
     if file_size > max_bytes:
         max_mb = max_bytes / (1024 * 1024)
-        raise ValueError(f"Draft file {path.name} ({file_size} bytes) exceeds RAG8_MAX_AUDIT_FILE_MB ({max_mb:.1f} MB)")
+        raise ValueError(f"Draft file {path.name} ({file_size} bytes) exceeds COMPLIANCE_RAG_MAX_AUDIT_FILE_MB ({max_mb:.1f} MB)")
 
     raw = path.read_bytes()
     sha256 = hashlib.sha256(raw).hexdigest()

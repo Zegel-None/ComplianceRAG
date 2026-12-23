@@ -6,8 +6,8 @@ import { AppProviders } from "./app/providers";
 import { RouterProvider } from "./app/router";
 import "./index.css";
 
-// VITE_RAG8_API_BASE: origin of the RAG-8 service; empty = same origin (served by integration_server).
-const client = createApiClient({ baseUrl: import.meta.env.VITE_RAG8_API_BASE ?? "" });
+// VITE_COMPLIANCE_RAG_API_BASE: origin of the ComplianceRAG service; empty = same origin (served by integration_server).
+const client = createApiClient({ baseUrl: import.meta.env.VITE_COMPLIANCE_RAG_API_BASE ?? "" });
 
 const rootEl = document.getElementById("root");
 if (!rootEl) throw new Error("#root not found");

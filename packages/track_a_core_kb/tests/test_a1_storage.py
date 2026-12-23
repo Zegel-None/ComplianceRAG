@@ -204,7 +204,7 @@ def test_a1_partitioned_privacy_backup_and_tombstone_notes(tmp_path: pathlib.Pat
 
     # Export PERSONAL_GENERAL_ONLY: zero bytes of Enterprise A secrets!
     fname, zip_bytes = export_kb_backup_zip(kb.conn, BackupExportScope.PERSONAL_GENERAL_ONLY, None)
-    assert fname == "rag8_personal_general.zip"
+    assert fname == "compliancerag_personal_general.zip"
 
     kb_clean = SqliteKbStore(tmp_path / "kb_clean.db")
     counts = restore_kb_backup_zip(kb_clean.conn, zip_bytes)

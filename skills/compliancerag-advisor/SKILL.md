@@ -1,15 +1,15 @@
 ---
-name: rag8-compliance-advisor
+name: compliancerag-advisor
 description: >-
   Use this skill when answering industrial, EHS, facility, or regulatory compliance questions,
   comparing domestic (GB/AQ/HG/DB) and international (SEMI/NFPA/OSHA/ISO) standards, or auditing
   draft engineering plans, SOPs, corporate rules, and chemical/equipment ledgers via the 6-tool
-  rag8-compliance-mcp server.
+  compliancerag-mcp server.
 ---
 
-# RAG-8 Compliance Advisor & Bidirectional Document Auditor
+# ComplianceRAG Compliance Advisor & Bidirectional Document Auditor
 
-Follow this deterministic 6-tool runbook whenever `rag8-compliance-mcp` is mounted. Maintain strict separation between permanent `kb_store` evidence (read-only) and session draft files (`ephemeral_sandbox`).
+Follow this deterministic 6-tool runbook whenever `compliancerag-mcp` is mounted. Maintain strict separation between permanent `kb_store` evidence (read-only) and session draft files (`ephemeral_sandbox`).
 
 ## 1. Load Active Enterprise Context First
 

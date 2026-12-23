@@ -80,7 +80,7 @@ class CoreKbService:
         self.searcher = HybridKbSearchEngine(self.kb, self.lance, workbench_port=workbench_port)
         self.hotfixer = InPlaceHotfixEngine(self.kb, self.lance)
         self._ingest_executor = concurrent.futures.ThreadPoolExecutor(
-            max_workers=1, thread_name_prefix="rag8-ingest"
+            max_workers=1, thread_name_prefix="compliancerag-ingest"
         )
         self._job_events: dict[str, threading.Event] = {}
         self._job_events_lock = threading.Lock()
@@ -110,7 +110,7 @@ class CoreKbService:
         fut = loop.run_in_executor(self._ingest_executor, _worker)
         fut.add_done_callback(lambda f: f.exception() if not f.cancelled() else None)
 
-        raw_ms = os.environ.get("RAG8_INGEST_SYNC_WAIT_MS", "25000").strip()
+        raw_ms = os.environ.get("COMPLIANCE_RAG_INGEST_SYNC_WAIT_MS", "25000").strip()
         wait_ms = int(raw_ms) if raw_ms else 25000
         grace_sec = max(0.0, wait_ms / 1000.0)
         if grace_sec > 0.0:
