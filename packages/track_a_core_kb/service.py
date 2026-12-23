@@ -1,0 +1,273 @@
+# SPDX-License-Identifier: MIT
+"""CoreKbService: complete CoreKbProtocol implementation & Workbench KB lifecycle gateway."""
+
+from __future__ import annotations
+
+import json
+import pathlib
+from typing import Any, Literal
+
+from contracts.api.routes_stub import (
+    BookmarkNoteUpsertRequest,
+    EnterpriseUpsertRequest,
+    HotfixRequest,
+    ReaderLookupResponse,
+)
+from contracts.py.enums import BackupExportScope, ValidityStatus
+from contracts.py.models import (
+    BatchIngestRequest,
+    IngestJobStatus,
+    OcrAnomalyItem,
+    SearchKbRequest,
+    SearchKbResponse,
+)
+
+from .adapters import AdapterRegistry, build_default_adapter_registry
+from .backup import export_kb_backup_zip, restore_kb_backup_zip
+from .hotfix import InPlaceHotfixEngine
+from .ingest import BatchIngestEngine
+from .lance_index import EmbeddingRulerProtocol, LanceProbeIndex
+from .search import HybridKbSearchEngine
+from .sqlite_kb import SqliteKbStore
+
+_FALLBACK_PDF_BYTES = (
+    b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
+    b"2 0 obj<</Type/Pages/Kids[]/Count 0>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF"
+)
+
+
+class CoreKbService:
+    """Track A full CoreKbProtocol + Workbench KB lifecycle implementation."""
+
+    def __init__(
+        self,
+        workspace_dir: pathlib.Path | str,
+        *,
+        db_filename: str = "kb_store.db",
+        lance_dirname: str = "lance_store",
+        embedder: EmbeddingRulerProtocol | None = None,
+        registry: AdapterRegistry | None = None,
+        workbench_port: int = 18765,
+    ) -> None:
+        self.workspace_dir = pathlib.Path(workspace_dir)
+        self.workspace_dir.mkdir(parents=True, exist_ok=True)
+        self.kb = SqliteKbStore(self.workspace_dir / db_filename)
+        self.lance = LanceProbeIndex(self.workspace_dir / lance_dirname, embedder=embedder)
+        self.registry = registry or build_default_adapter_registry()
+        self.ingestor = BatchIngestEngine(self.kb, self.lance, self.registry)
+        self.searcher = HybridKbSearchEngine(self.kb, self.lance, workbench_port=workbench_port)
+        self.hotfixer = InPlaceHotfixEngine(self.kb, self.lance)
+
+    def close(self) -> None:
+        self.kb.close()
+
+    # --- CoreKbProtocol primary contract methods ---
+
+    async def start_batch_ingest(self, req: BatchIngestRequest) -> IngestJobStatus:
+        return self.ingestor.run_batch(req)
+
+    async def get_ingest_job(self, job_id: str) -> IngestJobStatus:
+        return self.ingestor.get_job_status(job_id)
+
+    async def list_ocr_anomalies(self, only_pending: bool = True) -> list[OcrAnomalyItem]:
+        sql = (
+            "SELECT q.*, COALESCE(d.title, '') AS doc_title "
+            "FROM quality_alerts q LEFT JOIN documents d ON q.doc_id = d.doc_id "
+        )
+        if only_pending:
+            sql += "WHERE q.review_status = 'PENDING' "
+        sql += "ORDER BY q.severity_score DESC, q.page_no ASC, q.alert_id ASC"
+        rows = self.kb.conn.execute(sql).fetchall()
+        return [
+            OcrAnomalyItem(
+                alert_id=str(r["alert_id"]),
+                doc_id=str(r["doc_id"]),
+                doc_title=str(r["doc_title"]),
+                owner_clause_id=r["owner_clause_id"],
+                owner_table_id=r["owner_table_id"],
+                page_no=max(1, int(r["page_no"] or 1)),
+                reason=str(r["reason"]),
+                suspect_text=str(r["suspect_text"] or ""),
+                confidence_score=float(r["confidence_score"] or 0.0),
+                severity_score=float(r["severity_score"] or 0.5),
+                diagnostic_detail=str(r["diagnostic_detail"] or ""),
+                bbox=json.loads(str(r["bbox_json"] or "[]")),
+                raw_crop_image_rel_path=str(r["raw_crop_image_rel_path"] or ""),
+                review_status=r["review_status"],
+            )
+            for r in rows
+        ]
+
+    async def search_kb(self, req: SearchKbRequest) -> SearchKbResponse:
+        return self.searcher.search(req)
+
+    async def apply_hotfix(
+        self,
+        clause_id_or_anchor_uri: str | HotfixRequest,
+        op_type: str = "TEXT_FIX",
+        patched_text: str = "",
+        crop_bbox: list[float] | None = None,
+    ) -> dict[str, Any]:
+        if isinstance(clause_id_or_anchor_uri, HotfixRequest):
+            key = clause_id_or_anchor_uri.clause_id or clause_id_or_anchor_uri.anchor_uri
+            return self.hotfixer.apply(
+                key,
+                op_type=clause_id_or_anchor_uri.op_type,
+                patched_text=clause_id_or_anchor_uri.patched_text,
+                crop_bbox=clause_id_or_anchor_uri.crop_bbox,
+                operator_note=clause_id_or_anchor_uri.operator_note,
+            )
+        return self.hotfixer.apply(
+            clause_id_or_anchor_uri,
+            op_type=op_type,
+            patched_text=patched_text,
+            crop_bbox=crop_bbox,
+        )
+
+    async def export_backup(
+        self,
+        scope: BackupExportScope,
+        enterprise_id: str | None = None,
+    ) -> tuple[str, bytes]:
+        return export_kb_backup_zip(self.kb.conn, scope, enterprise_id)
+
+    # --- Lifecycle, Restore, & Workbench integration methods ---
+
+    async def restore_backup(self, zip_bytes: bytes) -> dict[str, int]:
+        counts = restore_kb_backup_zip(self.kb.conn, zip_bytes)
+        counts["replayed_clauses"] = self.hotfixer.replay_existing_overrides()
+        return counts
+
+    async def supersede_clause(
+        self,
+        clause_id: str,
+        *,
+        replaced_by_anchor_uri: str | None = None,
+        status_note: str = "",
+    ) -> dict[str, str]:
+        norm_digest, new_meta = self.kb.update_clause_validity_metadata_only(
+            clause_id,
+            validity_status=ValidityStatus.SUPERSEDED,
+            replaced_by_anchor_uri=replaced_by_anchor_uri,
+            status_note=status_note,
+        )
+        self.lance.update_clause_status_scalar_only(clause_id, ValidityStatus.SUPERSEDED.value)
+        return {"clause_id": clause_id, "normative_digest": norm_digest, "meta_hash": new_meta}
+
+    async def get_anomaly_reconstruct_preview(self, alert_id: str) -> dict[str, Any]:
+        items = [x for x in await self.list_ocr_anomalies(only_pending=False) if x.alert_id == alert_id]
+        if not items:
+            raise KeyError(f"alert_id not found: {alert_id}")
+        it = items[0]
+        overlays = [
+            {
+                "clause_id": str(r["clause_id"]),
+                "clause_path": str(r["clause_path"]),
+                "body_text": str(r["body_text"]),
+                "locator": json.loads(str(r["locator_json"] or "{}")),
+            }
+            for r in self.kb.conn.execute(
+                "SELECT clause_id, clause_path, body_text, locator_json FROM clauses WHERE doc_id = ?", (it.doc_id,)
+            ).fetchall()
+            if int(json.loads(str(r["locator_json"] or "{}")).get("page", 1)) == it.page_no
+        ]
+        return {"item": it.model_dump(), "raw_pdf_url": f"/api/v1/reader/raw-pdf/{it.doc_id}", "overlays": overlays}
+
+    async def resolve_ocr_anomaly(self, alert_id: str, action: Literal["FIXED", "IGNORED"]) -> dict[str, Any]:
+        cur = self.kb.conn.execute("SELECT alert_id FROM quality_alerts WHERE alert_id = ?", (alert_id,)).fetchone()
+        if not cur:
+            raise KeyError(f"alert_id not found: {alert_id}")
+        with self.kb.conn:
+            self.kb.conn.execute("UPDATE quality_alerts SET review_status = ? WHERE alert_id = ?", (action, alert_id))
+        return {"alert_id": alert_id, "review_status": action}
+
+    async def list_kb_docs(self, enterprise_id: str | None = None) -> list[dict[str, Any]]:
+        if enterprise_id:
+            rows = self.kb.conn.execute(
+                "SELECT * FROM documents WHERE enterprise_id IS NULL OR enterprise_id = ? ORDER BY updated_at DESC",
+                (enterprise_id,),
+            ).fetchall()
+        else:
+            rows = self.kb.conn.execute("SELECT * FROM documents ORDER BY updated_at DESC").fetchall()
+        return [dict(r) for r in rows]
+
+    async def delete_kb_doc(self, doc_id: str) -> dict[str, Any]:
+        res = self.kb.delete_document_with_tombstone(doc_id)
+        self.lance.delete_doc_probes(doc_id)
+        return res
+
+    async def lookup_clause_for_reader(self, anchor_uri_or_clause_id: str) -> ReaderLookupResponse:
+        row = self.kb.conn.execute(
+            "SELECT c.*, d.title AS doc_title, d.std_code_raw, d.doc_role, d.enterprise_id, "
+            "d.genre_adapter, d.language, d.region_code, d.authority_tier "
+            "FROM clauses c JOIN documents d ON c.doc_id = d.doc_id "
+            "WHERE c.clause_id = ? OR c.anchor_uri = ? LIMIT 1",
+            (anchor_uri_or_clause_id, anchor_uri_or_clause_id),
+        ).fetchone()
+        if row:
+            rec = dict(row)
+            hit = self.searcher.assemble_single_clause_hit(rec, enterprise_id=rec.get("enterprise_id"))
+            return ReaderLookupResponse(status="OK", clause=hit, raw_pdf_url=f"/api/v1/reader/raw-pdf/{hit.doc_id}")
+
+        # Check tombstone_docs for friendly degradation instead of 500/404 crash (BM-07)
+        doc_prefix = anchor_uri_or_clause_id.split("::", 1)[0]
+        tomb = self.kb.conn.execute(
+            "SELECT doc_id, title, norm_std_code FROM tombstone_docs WHERE doc_id = ?", (doc_prefix,)
+        ).fetchone()
+        if not tomb and anchor_uri_or_clause_id.startswith("omega://"):
+            for tr in self.kb.conn.execute("SELECT doc_id, title, norm_std_code FROM tombstone_docs").fetchall():
+                nc = str(tr["norm_std_code"] or "")
+                if nc and f"/{nc}@" in anchor_uri_or_clause_id:
+                    tomb = tr
+                    break
+        if tomb:
+            return ReaderLookupResponse(
+                status="SOURCE_REMOVED_BY_USER",
+                friendly_message=f"该源文档《{tomb['title']}》已由用户移除。",
+            )
+        raise KeyError(f"Clause not found: {anchor_uri_or_clause_id}")
+
+    async def stream_raw_pdf(self, doc_id: str) -> bytes:
+        row = self.kb.conn.execute("SELECT source_file_path FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
+        if row and row["source_file_path"]:
+            p = pathlib.Path(str(row["source_file_path"]))
+            if p.exists() and p.suffix.lower() == ".pdf":
+                return p.read_bytes()
+        return _FALLBACK_PDF_BYTES
+
+    async def list_enterprises(self) -> list[dict[str, Any]]:
+        rows = self.kb.conn.execute("SELECT * FROM enterprises ORDER BY enterprise_id").fetchall()
+        return [{**dict(r), "is_active": bool(r["is_active"])} for r in rows]
+
+    async def upsert_enterprise(self, req: EnterpriseUpsertRequest) -> dict[str, Any]:
+        res = self.kb.upsert_enterprise(
+            enterprise_id=req.enterprise_id,
+            enterprise_name=req.enterprise_name,
+            region_code=req.region_code,
+            industry_tag=req.industry_tag,
+            background_note=req.background_note,
+        )
+        res["is_active"] = bool(res.get("is_active", 0))
+        return res
+
+    async def activate_enterprise(self, enterprise_id: str) -> dict[str, Any]:
+        res = self.kb.activate_enterprise(enterprise_id)
+        res["is_active"] = bool(res.get("is_active", 0))
+        return res
+
+    async def list_notes(self, enterprise_id: str | None = None) -> list[dict[str, Any]]:
+        eff_id = enterprise_id
+        if eff_id is None:
+            act = self.kb.get_active_enterprise()
+            eff_id = str(act["enterprise_id"]) if act else None
+        return self.kb.list_bookmark_notes(eff_id)
+
+    async def upsert_note(self, req: BookmarkNoteUpsertRequest) -> dict[str, Any]:
+        return self.kb.upsert_bookmark_note(
+            note_id=req.note_id,
+            scope_type=req.scope_type,
+            enterprise_id=req.enterprise_id,
+            note_content=req.note_content,
+            todo_status=req.todo_status,
+            bookmarked_uris=req.bookmarked_uris,
+        )
