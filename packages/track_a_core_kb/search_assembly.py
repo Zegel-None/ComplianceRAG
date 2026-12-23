@@ -1,59 +1,81 @@
 # SPDX-License-Identifier: MIT
-"""Query tokenizers, hybrid rerank scoring, and 1-hop evidence assembly helpers for Track A search."""
+"""Query identifier parsers and zero-N+1 batched 1-hop evidence assembly helpers for Track A search."""
 
 from __future__ import annotations
 
-import contextlib
 import json
 import re
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote
 
-import httpx
 import jieba
 
 from contracts.py.enums import DocRole, GenreAdapterId, ValidityStatus
 from contracts.py.models import EvidenceClauseHit
 
 from .adapters.base import cn_numeral_to_int
-from .hashing import build_clause_anchor_uri, normalize_std_code_safe
-from .lance_index import _BILINGUAL_CONCEPT_PAIRS, ensure_jieba_ready
+from .hashing import (
+    build_clause_anchor_uri,
+    normalize_std_code_safe,
+    split_std_family_safe,
+)
+from .lance_index import ensure_jieba_ready
 from .sqlite_kb import SqliteKbStore
 
 STD_QUERY_RE = re.compile(
-    r"\b(?:GB/T|GBZ/T|GBZ|GB|AQ/T|AQ|HG/T|HG|SH/T|SH|JB/T|SY/T|DL/T|HJ|NFPA|SEMI|OSHA|ISO|IEC|ASTM|ANSI)"
-    r"\s*[A-Z0-9.-]+(?:[-—]\d{4})?\b",
+    r"(?:^|(?<![A-Za-z0-9]))((?:GB[/／][TZ]|GBZ[/／]T|GBZ|GB|AQ[/／]T|AQ|HG[/／]T|HG|SH[/／]T|SH|JB[/／]T|JGJ|SY[/／]T|DL[/／]T|TSG|HJ[/／]T|HJ|DB\d+[/／]T|DB\d+|Q/[A-Za-z0-9._-]+|NFPA|SEMI|OSHA|ISO|IEC|ASTM|ANSI)"
+    r"(?:\s*[A-Z0-9.-]+(?:\s*[-—–－]\s*\d{4})?)?)",
     re.IGNORECASE,
 )
 CAS_QUERY_RE = re.compile(r"\b\d{2,7}-\d{2}-\d\b")
-CLAUSE_PATH_RE = re.compile(r"\b\d+(?:\.\d+){1,4}\b")
+CLAUSE_PATH_RE = re.compile(r"(?<![0-9A-Za-z.])(?:[A-Z]\.\d+(?:\.\d+)*|\d+(?:\.\d+){1,4})(?![0-9A-Za-z.%])")
 CN_ARTICLE_RE = re.compile(r"第([零〇一二两三四五六七八九十百千0-9]+)条")
 QUERY_TOKEN_RE = re.compile(r"[a-z0-9]+(?:[-./][a-z0-9]+)*|[\u4e00-\u9fff]+", re.IGNORECASE)
 
-_AUTHORITY_BOOST = {
-    "STATUTE_MANDATORY": 0.08,
-    "CORP_BINDING": 0.06,
-    "TECH_RECOMMENDED": 0.03,
-    "PRACTICE_REFERENCE": 0.01,
+AUTHORITY_PRIOR_BONUS: dict[str, float] = {
+    "STATUTE_MANDATORY": 0.06,
+    "CORP_BINDING": 0.045,
+    "TECH_RECOMMENDED": 0.02,
+    "PRACTICE_REFERENCE": 0.005,
 }
 
 
 def make_reader_deeplink(anchor_uri: str, workbench_port: int = 18765) -> str:
-    # Contract (PRD 06 / mock_server / Track C reader / Track B CitationPostChecker): /workbench/reader?anchor_uri=...
     return f"http://127.0.0.1:{workbench_port}/workbench/reader?anchor_uri={quote(anchor_uri, safe='')}"
 
 
-def parse_query_identifiers(query: str) -> tuple[list[str], list[str], list[str]]:
-    """Extract (normalized_std_codes, clause_paths_and_articles, cas_numbers) from raw query."""
-    std_codes = [normalize_std_code_safe(m.group(0)) for m in STD_QUERY_RE.finditer(query)]
-    std_codes = [c for c in std_codes if c and c != "UNKNOWN_STD"]
-    clause_paths = [m.group(0) for m in CLAUSE_PATH_RE.finditer(query)]
-    for art_m in CN_ARTICLE_RE.finditer(query):
+def parse_query_identifiers(query: str) -> tuple[list[str], list[str], list[str], list[str]]:
+    """Extract `(normalized_std_codes, std_families, clause_paths_and_articles, cas_numbers)` from raw query."""
+    norm_q = query.replace("／", "/")
+    std_codes: list[str] = []
+    std_families: list[str] = []
+    for m in STD_QUERY_RE.finditer(norm_q):
+        raw_tok = m.group(1).strip()
+        if not any(ch.isdigit() for ch in raw_tok) and not raw_tok.upper().startswith("Q/"):
+            continue
+        nc = normalize_std_code_safe(raw_tok)
+        if nc and nc != "UNKNOWN_STD" and nc not in std_codes:
+            std_codes.append(nc)
+        fam, _ = split_std_family_safe(raw_tok)
+        fam_up = fam.strip().upper()
+        if fam_up and fam_up != "UNKNOWN_STD" and fam_up not in std_families:
+            std_families.append(fam_up)
+
+    q_without_std = STD_QUERY_RE.sub(" ", norm_q)
+    clause_paths = [m.group(0) for m in CLAUSE_PATH_RE.finditer(q_without_std)]
+    for art_m in CN_ARTICLE_RE.finditer(norm_q):
         num = cn_numeral_to_int(art_m.group(1))
         if num is not None:
-            clause_paths.extend([f"第{num}条", f"art_{num}"])
-    cas_list = [m.group(0) for m in CAS_QUERY_RE.finditer(query)]
-    return std_codes, clause_paths, cas_list
+            for cp in (f"第{num}条", f"art_{num}"):
+                if cp not in clause_paths:
+                    clause_paths.append(cp)
+
+    cas_list: list[str] = []
+    for cm in CAS_QUERY_RE.finditer(norm_q):
+        if cm.group(0) not in cas_list:
+            cas_list.append(cm.group(0))
+    return std_codes, std_families, clause_paths, cas_list
 
 
 def extract_query_tokens(query: str) -> list[str]:
@@ -71,96 +93,61 @@ def extract_query_tokens(query: str) -> list[str]:
     return list(dict.fromkeys(out))
 
 
-def extract_query_concepts(query: str) -> set[str]:
-    low = query.lower()
-    return {cid for cid, triggers in _BILINGUAL_CONCEPT_PAIRS if any(tr in low for tr in triggers)}
+@dataclass(slots=True)
+class BatchedAssemblyContext:
+    """Preloaded 1-hop citations, figure artifacts, and bookmark notes eliminating all per-hit N+1 SQL queries."""
+
+    cross_refs_by_cid: dict[str, list[str]] = field(default_factory=dict)
+    figures_by_cid: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    notes_by_target: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
 
-def compute_hybrid_rerank_score(
-    q_tokens: list[str],
-    q_concepts: set[str],
-    rec: dict[str, Any],
-    raw_sc: dict[str, float],
-    rerank_tier: str,
-) -> float:
-    base = raw_sc["exact"] * 0.55 + raw_sc["lex"] * 0.35 + raw_sc["dense"] * 0.45
-    if rerank_tier == "none":
-        return base
-    hay = (
-        f"{rec['doc_title']} {rec.get('std_code_raw', '')} {rec['clause_path']} "
-        f"{rec['body_text']} {rec.get('chapter_crumb', '')}"
-    ).lower()
-    tok_cov = sum(1 for t in q_tokens if t.lower() in hay) / max(1, len(q_tokens))
-    concept_hits = 0
-    if q_concepts:
-        concept_hits = sum(
-            1 for cid, trs in _BILINGUAL_CONCEPT_PAIRS if cid in q_concepts and any(tr in hay for tr in trs)
-        )
-    concept_boost = 0.18 * (concept_hits / max(1, len(q_concepts))) if q_concepts else 0.0
-    auth_boost = _AUTHORITY_BOOST.get(str(rec.get("authority_tier") or ""), 0.02)
-    return base + tok_cov * 0.28 + concept_boost + auth_boost
-
-
-def optional_http_rerank(
-    query: str,
-    cands: list[tuple[float, dict[str, Any]]],
-    rerank_tier: str,
-    rerank_url: str | None,
-) -> list[tuple[float, dict[str, Any]]]:
-    cands.sort(key=lambda x: x[0], reverse=True)
-    if not cands or rerank_tier == "none" or not rerank_url:
-        return cands
-    model_name = "Qwen3-Reranker-4B" if rerank_tier == "4b" else "Qwen3-Reranker-0.6B"
-    top_slice = cands[:24]
-    with contextlib.suppress(httpx.HTTPError, ValueError, KeyError):
-        resp = httpx.post(
-            rerank_url,
-            json={"model": model_name, "query": query, "documents": [r["body_text"] for _, r in top_slice]},
-            timeout=15.0,
-        )
-        resp.raise_for_status()
-        scores = resp.json().get("scores", [])
-        if len(scores) == len(top_slice):
-            reranked = [(float(s), top_slice[i][1]) for i, s in enumerate(scores)]
-            reranked.sort(key=lambda x: x[0], reverse=True)
-            return reranked + cands[24:]
-    return cands
-
-
-def assemble_evidence_hit(
+def preload_assembly_context(
     kb: SqliteKbStore,
-    rec: dict[str, Any],
+    records: list[dict[str, Any]],
     *,
     enterprise_id: str | None,
-    citation_index: int,
-    final_score: float,
     workbench_port: int,
-) -> EvidenceClauseHit:
-    """O(1) 1-hop evidence assembly: explanation_text, cross_ref_uris, figure_assets, attached_notes, deeplink."""
-    cid = str(rec["clause_id"])
-    anchor_uri = str(rec["anchor_uri"])
-    doc_id = str(rec["doc_id"])
-    norm_code = str(rec["norm_std_code"])
-    v_tag = str(rec.get("version_tag") or "v1")
-    c_path = str(rec["clause_path"])
-    locator = json.loads(str(rec.get("locator_json") or "{}"))
+    preloaded_notes: list[dict[str, Any]] | None = None,
+) -> BatchedAssemblyContext:
+    """Batch-preload citations, figure artifacts, and bookmark notes for `records` in O(1) SQL queries."""
+    ctx = BatchedAssemblyContext()
+    if not records:
+        return ctx
 
-    cross_refs: list[str] = []
+    cids = list(dict.fromkeys(str(r["clause_id"]) for r in records))
+    rec_by_cid = {str(r["clause_id"]): r for r in records}
+    ph = ",".join("?" for _ in cids)
+
     with kb.lock:
+        # 1. Batch preload outgoing citations & resolve destination anchor_uris in bulk
         cit_rows = kb.conn.execute(
-            "SELECT dst_norm_code, dst_clause_path FROM citations WHERE src_clause_id = ?", (cid,)
+            f"SELECT src_clause_id, dst_norm_code, dst_clause_path FROM citations WHERE src_clause_id IN ({ph})",
+            cids,
         ).fetchall()
-        for r in cit_rows:
-            d_code, d_path = str(r["dst_norm_code"] or ""), str(r["dst_clause_path"] or "")
-            target = kb.conn.execute(
-                "SELECT c.anchor_uri FROM clauses c JOIN documents d ON c.doc_id = d.doc_id "
-                "WHERE d.norm_std_code = ? AND c.clause_path = ? ORDER BY c.validity_status ASC LIMIT 1",
-                (d_code, d_path),
-            ).fetchone()
-            if target:
-                cross_refs.append(str(target["anchor_uri"]))
+        dst_codes = sorted({str(r["dst_norm_code"] or "") for r in cit_rows if r["dst_norm_code"]})
+        target_uri_map: dict[tuple[str, str], str] = {}
+        if dst_codes:
+            ph_dc = ",".join("?" for _ in dst_codes)
+            t_rows = kb.conn.execute(
+                f"SELECT d.norm_std_code, c.clause_path, c.anchor_uri, c.validity_status "
+                f"FROM clauses c JOIN documents d ON c.doc_id = d.doc_id "
+                f"WHERE d.norm_std_code IN ({ph_dc}) ORDER BY c.validity_status ASC",
+                dst_codes,
+            ).fetchall()
+            for tr in t_rows:
+                key = (str(tr["norm_std_code"]), str(tr["clause_path"]))
+                target_uri_map.setdefault(key, str(tr["anchor_uri"]))
+
+        for cr in cit_rows:
+            src_cid = str(cr["src_clause_id"])
+            d_code = str(cr["dst_norm_code"] or "")
+            d_path = str(cr["dst_clause_path"] or "")
+            resolved_uri = target_uri_map.get((d_code, d_path))
+            if resolved_uri:
+                ctx.cross_refs_by_cid.setdefault(src_cid, []).append(resolved_uri)
             elif d_code and d_path:
-                cross_refs.append(
+                ctx.cross_refs_by_cid.setdefault(src_cid, []).append(
                     build_clause_anchor_uri(
                         corpus_layer="L2",
                         norm_std_code=d_code,
@@ -171,42 +158,86 @@ def assemble_evidence_hit(
                     )
                 )
 
+        # 2. Batch preload figure artifacts
         fig_rows = kb.conn.execute(
-            "SELECT artifact_id, rel_path, page_no, locator_json, metadata_json FROM artifacts "
-            "WHERE owner_clause_id = ? AND artifact_kind = 'figure'",
-            (cid,),
+            f"SELECT owner_clause_id, artifact_id, rel_path, page_no, locator_json, metadata_json "
+            f"FROM artifacts WHERE owner_clause_id IN ({ph}) AND artifact_kind IN ('figure', 'figure_crop')",
+            cids,
         ).fetchall()
 
-    figures: list[dict[str, Any]] = []
-    for r in fig_rows:
-        loc = json.loads(str(r["locator_json"] or "{}"))
-        meta = json.loads(str(r["metadata_json"] or "{}"))
-        pg = int(r["page_no"] or loc.get("page", 1))
+    for fr in fig_rows:
+        owner_cid = str(fr["owner_clause_id"])
+        rec = rec_by_cid.get(owner_cid)
+        if rec is None:
+            continue
+        loc = json.loads(str(fr["locator_json"] or "{}"))
+        meta = json.loads(str(fr["metadata_json"] or "{}"))
+        pg = int(fr["page_no"] or loc.get("page", 1))
         fig_uri = build_clause_anchor_uri(
-            corpus_layer="L2",
-            norm_std_code=norm_code,
-            version_tag=v_tag,
-            clause_path=f"{c_path}_fig",
+            corpus_layer=str(rec.get("corpus_layer") or "L2"),
+            norm_std_code=str(rec["norm_std_code"]),
+            version_tag=str(rec.get("version_tag") or "v1"),
+            clause_path=f"{rec['clause_path']}_fig",
             locator_type="pdf_bbox",
             locator=loc or {"page": pg, "bbox": [0.1, 0.2, 0.9, 0.7]},
         )
-        figures.append({
-            "figure_id": str(r["artifact_id"]),
-            "doc_id": doc_id,
-            "caption": str(meta.get("caption") or "附图"),
-            "page_no": pg,
-            "bbox": loc.get("bbox", [0.1, 0.2, 0.9, 0.7]),
-            "rel_path": str(r["rel_path"] or ""),
-            "artifact_url": f"/api/v1/reader/artifacts/{r['artifact_id']}",
-            "anchor_uri": fig_uri,
-            "reader_deeplink_url": make_reader_deeplink(fig_uri, workbench_port),
-        })
+        ctx.figures_by_cid.setdefault(owner_cid, []).append(
+            {
+                "figure_id": str(fr["artifact_id"]),
+                "artifact_id": str(fr["artifact_id"]),
+                "doc_id": str(rec["doc_id"]),
+                "caption": str(meta.get("caption") or "附图"),
+                "page_no": pg,
+                "bbox": loc.get("bbox", [0.1, 0.2, 0.9, 0.7]),
+                "rel_path": str(fr["rel_path"] or ""),
+                "artifact_url": f"/api/v1/reader/artifacts/{fr['artifact_id']}",
+                "anchor_uri": fig_uri,
+                "reader_deeplink_url": make_reader_deeplink(fig_uri, workbench_port),
+            }
+        )
 
-    notes = [
-        n
-        for n in kb.list_bookmark_notes(enterprise_id)
-        if cid in n.get("bookmarked_uris", []) or anchor_uri in n.get("bookmarked_uris", [])
-    ]
+    # 3. Single bookmark note query (or reuse already-fetched enterprise notes)
+    notes_list = preloaded_notes if preloaded_notes is not None else kb.list_bookmark_notes(enterprise_id)
+    for n in notes_list:
+        for tok in n.get("bookmarked_uris") or []:
+            tok_s = str(tok)
+            if tok_s:
+                ctx.notes_by_target.setdefault(tok_s, []).append(n)
+
+    return ctx
+
+
+def assemble_evidence_hit(
+    kb: SqliteKbStore,
+    rec: dict[str, Any],
+    *,
+    enterprise_id: str | None,
+    citation_index: int,
+    final_score: float,
+    workbench_port: int,
+    batch_ctx: BatchedAssemblyContext | None = None,
+) -> EvidenceClauseHit:
+    """Assemble 1-hop `EvidenceClauseHit` using preloaded `BatchedAssemblyContext` (zero N+1 queries)."""
+    eff_ctx = batch_ctx or preload_assembly_context(
+        kb, [rec], enterprise_id=enterprise_id, workbench_port=workbench_port
+    )
+    cid = str(rec["clause_id"])
+    anchor_uri = str(rec["anchor_uri"])
+    doc_id = str(rec["doc_id"])
+    norm_code = str(rec["norm_std_code"])
+    c_path = str(rec["clause_path"])
+    locator = json.loads(str(rec.get("locator_json") or "{}"))
+
+    cross_refs = list(dict.fromkeys(eff_ctx.cross_refs_by_cid.get(cid, [])))
+    figures = list(eff_ctx.figures_by_cid.get(cid, []))
+
+    attached_notes: list[dict[str, Any]] = []
+    seen_nids: set[str] = set()
+    for n in [*eff_ctx.notes_by_target.get(cid, []), *eff_ctx.notes_by_target.get(anchor_uri, [])]:
+        nid = str(n.get("note_id") or "")
+        if nid not in seen_nids:
+            seen_nids.add(nid)
+            attached_notes.append(n)
 
     return EvidenceClauseHit(
         citation_index=citation_index,
@@ -228,10 +259,11 @@ def assemble_evidence_hit(
         deontic_level=int(rec.get("deontic_level") or 0),
         is_mandatory_bold=bool(rec.get("is_mandatory_bold") or 0),
         body_text=str(rec["body_text"]),
+        rich_content=rec.get("rich_content"),
         explanation_text=str(rec.get("explanation_text") or ""),
-        cross_ref_uris=list(dict.fromkeys(cross_refs)),
+        cross_ref_uris=cross_refs,
         figure_assets=figures,
-        attached_notes=notes,
+        attached_notes=attached_notes,
         locator_type=str(rec.get("locator_type") or "pdf_bbox"),
         locator=locator,
         normative_digest=str(rec.get("normative_digest") or ""),

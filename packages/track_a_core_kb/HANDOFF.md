@@ -1,32 +1,28 @@
-# Track A (`packages/track_a_core_kb`) Handoff
+# Track A (`packages/track_a_core_kb`) Handoff — Stage 2A Real-Engine Upgrade
 
-## 1. Primary Entrypoint
+## 1. Primary Entrypoint & Symbol Compatibility
 - **`CoreKbService(workspace_dir, *, db_filename='kb_store.db', lance_dirname='lance_store', embedder=None, registry=None, workbench_port=18765)`** (`packages.track_a_core_kb.CoreKbService`)
-- Satisfies **`contracts.py.protocols.CoreKbProtocol`** (`start_batch_ingest`, `get_ingest_job`, `list_ocr_anomalies`, `search_kb`, `apply_hotfix`, `export_backup`) and directly provides the KB/Reader/Enterprise/Note methods required by **`WorkbenchApiProtocol`**.
+- Preserves 100% compatibility with `contracts.py.protocols.CoreKbProtocol`, `WorkbenchApiProtocol`, and `packages.integration_server.readonly_kb` (`LANCE_TABLE_NAME`, `LanceProbeIndex`, `UnifiedMultilingualEmbedder`, `build_rag_chunks_schema` in `packages.track_a_core_kb.lance_index`, upgraded internally to **`1024`-dim**).
+- **Zero AGPL / Zero Pseudo-Vectors**: `pymupdf` removed from `pyproject.toml` and Track A (`pypdfium2` + `Pillow` + `betteroffice-docx/xlsx`); `_BILINGUAL_CONCEPT_PAIRS` and `_hash_embed_one` physically deleted.
 
-## 2. Storage & Index Architecture (Milestone A1)
-- **SQLite (`kb_store.db`, WAL + FK)**: Executes `contracts/sql/schema_kb.sql` unmodified (100% additive-compatible with `omega-ir v1.2` & `RAG-Retrieval`).
-- **Dual-Layer Card-Probe Split**:
-  - Upper layer (`clauses`): Canonical semantic cards with split content digest (`normative_digest`) vs status/metadata hash (`meta_hash`).
-  - Lower layer (`search_probes` + `probes_fts_trigram` + LanceDB `rag_chunks` 23-column `RAG_CHUNKS_SCHEMA`): Subject-stamped mechanical probes.
-- **Zero-Recompute Status Flip**: `supersede_clause()` / `update_clause_validity_metadata_only()` flips `validity_status` + `meta_hash` + LanceDB `status` scalar with **0** embedding calls.
-- **Privacy-Partitioned Backup**: `export_backup()` / `restore_backup()` strictly separates `PERSONAL_GENERAL_ONLY` (zero enterprise rows/private notes/private overrides) from `WITH_ENTERPRISE_PRIVATE`, replaying `override_ops` on restore.
+## 2. Four Real Local Engines Wired End-to-End
+1. **`omega-ir v1.2` (`hashing.py`, `sqlite_kb.py`, `adapters/*`)**:
+   - `hashing.py` delegates 100% to `omega_ir` (`compute_normative_digest`, `compute_deontic_level`, `compute_text_affix_hashes`, `build_anchor_uri`, `parse_anchor_uri`, `normalize_std_code`, `split_std_family_and_year`).
+   - `sqlite_kb.py` persists all 9 structured tables (`table_assets`, `table_cells`, `metrics`, `page_manifests`, `artifacts`, `handoff_manifests`, `jtms_rev_adj`, `index_outbox`, `sync_watermark`) into `kb_store.db`.
+   - `adapters/base.py` (`bind_tables_to_clause_slots`, `format_tables_for_card_and_probes`, `compile_standalone_table_cards`) attaches cross-page and pure-table continuation pages to their parent clause card (or standalone table card) and embeds structured Markdown/HTML tables + footnotes in `body_text` & `rich_content`.
+2. **`RAG-OCR` Persistent Hot Worker Bridge (`bridges/ocr_worker_bridge.py`)**:
+   - Spawns `rag_ocr.batch_worker --worker --profile <RAG8_HARDWARE_PROFILE>` (default `8gb_dgpu`) inside a Win32 Job Object (`KILL_ON_JOB_CLOSE`) + `CREATE_NO_WINDOW` stdio JSONL bridge.
+   - Copies `alerts/*_raw.png`, `figures/*.png`, and `result.json` into `vault/{doc_id}/`, records `peak_gpu_memory_mb` in `ingest_jobs`, eliminates normal-figure false-positive alerts, upgrades `get_anomaly_reconstruct_preview(alert_id)` with real OCR `overlays` + `reconstructed_image_url`, and shuts down cleanly on batch finish / `CoreKbService.close()` with `0.0 MB` WDDM GPU VRAM residual.
+3. **`RAG-Office` Native Ingest (`bridges/office_bridge.py`)**:
+   - `SUPPORTED_EXTENSIONS` covers `.pdf`, `.docx`, `.xlsx`, `.xls`, `.xlsb`, `.ods`, `.md`, `.txt`, `.json`.
+   - `.docx` -> `rag_office.word.parser.parse_docx_to_handoff` (`docx-scalpel` `<w:numPr>` numbering, `omml_latex` formulas, HTML/PNG previews in `artifacts`).
+   - `.xlsx/.xls/.xlsb/.ods` -> `rag_office.excel.engine.parse_spreadsheet_to_handoff` (Rust formula recalculation catching `CACHE_STALE_DRIFT` into `quality_alerts`, merged header propagation, `metrics` into `metrics`, preview PNG into `artifacts`).
+4. **`RAG-Retrieval` Rank-Core v2 + 1024-dim `Qwen3-Embedding-0.6B` (`lance_index.py`, `search.py`, `chemical_aliases.py`)**:
+   - Auto-wires `Qwen3EmbeddingClient` via `RAG8_EMBED_URL`/`RAG8_LLAMA_SWAP_URL` or Win32 Job Object + Idle-TTL managed local `C:\RAG-Bench\models\llama-cpu\llama-server.exe -m C:\RAG-Bench\models\Qwen3-Embedding-0.6B-Q8_0.gguf --embedding --pooling last` (with `DEFAULT_QUERY_INSTRUCT`); supports `RAG8_RETRIEVAL_PROFILE=cpu_lexical` via offline Jieba (`C:\RAG-Bench\exp_b2_corpus_ws\vendor\lance_models`) dual-field Tantivy BM25 (`bm25_body` + `bm25_crumb` + `DEFAULT_EHS_TERMS`).
+   - Integrates Rank-Core v2 RRF / temperature-calibrated `[0,1]` fusion, `TieredQwen3Reranker` (`RAG8_RERANK_URL`), and `AbstainGate` (`decide_abstain`), with zero SQL `LIKE '%...%'` full-table scans and zero N+1 bookmark/citation queries.
+   - `chemical_aliases.py` provides deterministic bidirectional hazardous-chemical & semiconductor special-gas colloquial expansion (`片碱/烧碱 <-> 氢氧化钠`, `双氧水 <-> 过氧化氢`, `BOE`, `PGMEA`, `TMAH`, `IPA`, `NMP`, `硅烷 <-> SiH4`, `笑气 <-> N2O`, dynamic `SDS_16SEC` aliases, plus `白电油/天那水/洗板水` multi-substance ambiguity warnings in `SearchKbResponse.extra_meta["matched_chemical_aliases"]`).
 
-## 3. Batch Ingest & 3+1 Mechanical Adapters (Milestone A2)
-- **Non-Blocking Batch Ingest (`BatchIngestEngine`)**: Recursively ingests `.pdf`, `.docx`, `.md`, `.txt`, and `omega-ir` `.json` handoff bundles; low-confidence/garbled/miscut pages are pushed to `quality_alerts` (`OcrQualityFlag.LOW_CONFIDENCE_WARN`) without blocking the batch.
-- **Pluggable `3+1` Adapters (`AdapterRegistry`, zero industry `if/else`, zero LLM rewriting)**:
-  1. `NAT_STANDARD`: Dotted clause hierarchy, inline & appendix `条文说明` binding, table header stamping, figure bindings, and `修改单` auto-superseding.
-  2. `STATUTE_LAW`: `第X条` article consolidation (`款`/`项` sub-probes) + bidirectional 1-hop obligation/penalty `citations`.
-  3. `SDS_16SEC`: 16-section chemical safety card stamping `[Chem | CAS | Sec]` locked to China statutory basis (`CN_GB_T_16483_GBZ_2_1`).
-  4. `GENERIC_FALLBACK`: Heading/paragraph sliding window (`<=800` chars, `15%` overlap).
-- **Unit Redline (`units.py`)**: `Pint` pure physical dimensionality reference brackets (`[≈ ...]`) only; `ppm <-> mg/m³` without T/P/MW raises `DimensionalityConversionForbiddenError`.
-
-## 4. Unified 3-Path Hybrid Search & Dual-Mode Hotfix (Milestone A3)
-- **`HybridKbSearchEngine`**: Exact identifier/CAS/std/article path + SQLite FTS5 trigram/lexical + LanceDB dense vector recall (`RAG8_EMBED_URL` / `RAG8_RERANK_URL` or offline multilingual concept+hash ruler) -> `O(1)` parent card dedup -> 1-hop assembly (`explanation_text`, `cross_ref_uris`, `figure_assets`, `attached_notes`, `reader_deeplink_url`).
-- **Gates**: `ACTIVE`/`SUPERSEDED` switch (+ explicit repealed std fallback), `doc_role` gate (`CORP_ACTIVE_RULE` tenant-isolated, `HISTORICAL_ARCHIVE` silenced by default, `exclude_corp_doc_id_to_diff` -> `baseline_diff_hits`), `CN_ONLY`/`INTL_ONLY`/`DUAL_COMPARE`, GB/T 2260 upward region cascade (`320571 -> CN/320000/320500/320571`), and sanitized online query suggestion (`extra_meta['sanitized_online_search_query']`).
-- **`InPlaceHotfixEngine`**: `TEXT_FIX` and `IMAGE_TO_TEXT` write `override_ops`, incrementally refresh only the single touched card's probes/embeddings, and mark pending `quality_alerts` `FIXED`.
-
-## 5. Integration Notes for Track B / Track C / Integration Server
-- `CoreKbService.apply_hotfix` accepts either `(clause_id_or_anchor_uri, op_type, patched_text, crop_bbox)` (`CoreKbProtocol`) or `HotfixRequest` (`WorkbenchApiProtocol`).
-- `lookup_clause_for_reader` returns `ReaderLookupResponse(status='SOURCE_REMOVED_BY_USER', ...)` when a bookmarked document was deleted (`tombstone_docs`).
-- Verified via `pytest packages/track_a_core_kb/tests` (11 Track A tests + 4 Phase 0 contract tests passing, covering A1~A3 & `BM-01`..`BM-08`).
+## 3. Environment Variables
+- `RAG8_REQUIRE_REAL_ENGINES=1`: Strict anti-cheat mode — raises immediately on any missing upstream package, binary, model, or subprocess failure.
+- `RAG8_OCR_REPO` / `RAG8_OCR_PYTHON` / `RAG8_HARDWARE_PROFILE` (`8gb_dgpu` default).
+- `RAG8_EMBED_URL` / `RAG8_LLAMA_SWAP_URL` / `RAG8_RERANK_URL` / `RAG8_LLAMA_SERVER_EXE` / `RAG8_QWEN3_EMBED_GGUF` / `RAG8_RETRIEVAL_PROFILE` (`gpu_dense` / `cpu_lexical`).

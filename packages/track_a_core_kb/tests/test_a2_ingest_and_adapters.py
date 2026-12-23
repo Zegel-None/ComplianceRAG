@@ -6,7 +6,6 @@ from __future__ import annotations
 import pathlib
 
 import docx
-import pymupdf as fitz
 import pytest
 
 from contracts.py.enums import DocRole, GenreAdapterId
@@ -18,6 +17,7 @@ from packages.track_a_core_kb.adapters import (
 from packages.track_a_core_kb.ingest import BatchIngestEngine
 from packages.track_a_core_kb.lance_index import LanceProbeIndex
 from packages.track_a_core_kb.sqlite_kb import SqliteKbStore
+from packages.track_a_core_kb.tests._pdf_helpers import write_multipage_vector_pdf
 from packages.track_a_core_kb.units import (
     DimensionalityConversionForbiddenError,
     append_metric_reference_brackets,
@@ -45,38 +45,25 @@ def test_a2_pint_pure_physical_conversions_and_ppm_mgm3_redline() -> None:
 
 
 def _create_gb_pdf_with_page12_anomaly(pdf_path: pathlib.Path) -> None:
-    doc = fitz.open()
-    p1 = doc.new_page(width=595, height=842)
-    p1.insert_text(
-        (50, 70),
-        "GB 50016-2014 建筑设计防火规范\n1 范围\n本规范适用于新建、扩建和改建的工业与民用建筑。\n"
-        "3 厂房和仓库\n3.4.1 除满足下列条件外，严禁在甲类厂房内设置办公室：\n"
-        "a) 采用耐火极限不低于 3.00h 的防爆墙隔开；\nb) 独立设置安全出口。",
-        fontname="china-s",
-        fontsize=11,
-    )
-    # Pad pages 2..11 quickly
+    pages: list[str] = [
+        (
+            "GB 50016-2014 建筑设计防火规范\n"
+            "1 范围\n"
+            "本规范适用于新建、扩建和改建的工业与民用建筑。\n"
+            "3 厂房和仓库\n"
+            "3.4.1 除满足下列条件外，严禁在甲类厂房内设置办公室：\n"
+            "a) 采用耐火极限不低于 3.00h 的防爆墙隔开；\n"
+            "b) 独立设置安全出口。"
+        )
+    ]
     for pg_i in range(2, 12):
-        pg = doc.new_page(width=595, height=842)
-        pg.insert_text((50, 70), f"3.4.{pg_i} 一般防火构造条文第 {pg_i} 项规定。", fontname="china-s", fontsize=11)
-
-    # Page 12: inject an uncaptioned embedded image box (suspected text miscut as image) + garble
-    p12 = doc.new_page(width=595, height=842)
-    p12.insert_text((50, 70), "3.4.12 防爆泄压面积计算要求：乱码□□□", fontname="china-s", fontsize=11)
-    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 120, 40), False)
-    pix.clear_with(200)
-    p12.insert_image(fitz.Rect(50, 300, 480, 420), pixmap=pix)
-
-    # Page 13: post-matter 条文说明
-    p13 = doc.new_page(width=595, height=842)
-    p13.insert_text(
-        (50, 70),
-        "附：条文说明\n3.4.1 本条为强制性条文，明确了甲类厂房严禁设办公室的否定前提与防爆墙例外条件。",
-        fontname="china-s",
-        fontsize=11,
+        pages.append(f"3.4.{pg_i} 一般防火构造条文第 {pg_i} 项规定。")
+    pages.append("3.4.12 防爆泄压面积计算要求：乱码□□□ C=0.110 m2/m3 □□□")
+    pages.append(
+        "附：条文说明\n"
+        "3.4.1 本条为强制性条文，明确了甲类厂房严禁设办公室的否定前提与防爆墙例外条件。"
     )
-    doc.save(str(pdf_path))
-    doc.close()
+    write_multipage_vector_pdf(pdf_path, pages)
 
 
 def _create_generic_docx(docx_path: pathlib.Path) -> None:
@@ -166,9 +153,10 @@ def test_a2_batch_folder_ingest_3plus1_adapters_and_ocr_alerts(tmp_path: pathlib
         "SELECT body_text, explanation_text FROM clauses WHERE clause_path = '3.4.1'"
     ).fetchone()
     assert gb_cl is not None
-    assert "严禁在甲类厂房内设置办公室" in gb_cl["body_text"]
-    assert "a) 采用耐火极限不低于 3.00h" in gb_cl["body_text"]
-    assert "b) 独立设置安全出口" in gb_cl["body_text"]
+    compact_gb_body = gb_cl["body_text"].replace(" ", "")
+    assert "严禁在甲类厂房内设置办公室" in compact_gb_body
+    assert "a)采用耐火极限不低于3.00h" in compact_gb_body
+    assert "b)独立设置安全出口" in compact_gb_body
     assert "强制性条文" in gb_cl["explanation_text"]
 
     # Verify STATUTE_LAW merged multi-paragraph '款' into 第24条 & created obligation<->penalty citations

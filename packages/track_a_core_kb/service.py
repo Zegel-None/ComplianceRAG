@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""CoreKbService: complete CoreKbProtocol implementation & Workbench KB lifecycle gateway."""
+"""CoreKbService: complete `CoreKbProtocol` implementation & Workbench KB lifecycle gateway (zero `pymupdf`)."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import pathlib
 import re
 import shutil
 import threading
+import time
 import zipfile
 from typing import Any, Literal
 
@@ -32,8 +33,9 @@ from contracts.py.models import (
 
 from .adapters import AdapterRegistry, build_default_adapter_registry
 from .backup import export_kb_backup_zip, restore_kb_backup_zip
+from .bridges.ocr_worker_bridge import extract_or_reconstruct_page_preview
 from .hotfix import InPlaceHotfixEngine
-from .ingest import BatchIngestEngine
+from .ingest import BatchIngestEngine, render_pdf_bbox_png_pdfium
 from .lance_index import EmbeddingRulerProtocol, LanceProbeIndex
 from .search import HybridKbSearchEngine
 from .sqlite_kb import SqliteKbStore
@@ -50,7 +52,7 @@ _FALLBACK_PNG_BYTES = (
 
 
 class CoreKbService:
-    """Track A full CoreKbProtocol + Workbench KB lifecycle implementation."""
+    """Track A full `CoreKbProtocol` + Workbench KB lifecycle implementation."""
 
     def __init__(
         self,
@@ -80,6 +82,7 @@ class CoreKbService:
 
     def close(self) -> None:
         self._ingest_executor.shutdown(wait=True, cancel_futures=False)
+        self.ingestor.close()
         self.kb.close()
 
     # --- CoreKbProtocol primary contract methods ---
@@ -100,8 +103,8 @@ class CoreKbService:
         fut = loop.run_in_executor(self._ingest_executor, _worker)
         fut.add_done_callback(lambda f: f.exception() if not f.cancelled() else None)
 
-        raw_ms = os.environ.get("RAG8_INGEST_SYNC_WAIT_MS", "2500").strip()
-        wait_ms = int(raw_ms) if raw_ms else 2500
+        raw_ms = os.environ.get("RAG8_INGEST_SYNC_WAIT_MS", "25000").strip()
+        wait_ms = int(raw_ms) if raw_ms else 25000
         grace_sec = max(0.0, wait_ms / 1000.0)
         if grace_sec > 0.0:
             try:
@@ -218,37 +221,72 @@ class CoreKbService:
         if not items:
             raise KeyError(f"alert_id not found: {alert_id}")
         it = items[0]
+
+        doc_vault_dir = self.workspace_dir / "vault" / it.doc_id
+        pdf_path = self.resolve_raw_pdf_path(it.doc_id)
+
+        ocr_overlays, recon_png = await asyncio.to_thread(
+            extract_or_reconstruct_page_preview,
+            doc_id=it.doc_id,
+            doc_vault_dir=doc_vault_dir,
+            pdf_path=pdf_path,
+            page_no=it.page_no,
+        )
+
+        if recon_png is not None and recon_png.is_file():
+            recon_art_id = f"{it.doc_id}::recon_p{it.page_no}"
+            with self.kb.lock, self.kb.conn:
+                self.kb.conn.execute(
+                    "INSERT OR REPLACE INTO artifacts (artifact_id, doc_id, owner_clause_id, artifact_kind, "
+                    "rel_path, media_type, sha256, page_no, locator_json, metadata_json, created_at) "
+                    "VALUES (?, ?, ?, 'reconstructed_page', ?, 'image/png', '', ?, ?, '{}', ?)",
+                    (
+                        recon_art_id,
+                        it.doc_id,
+                        it.owner_clause_id,
+                        recon_png.name,
+                        it.page_no,
+                        json.dumps({"page": it.page_no}),
+                        int(time.time()),
+                    ),
+                )
+
         with self.kb.lock:
             clause_rows = self.kb.conn.execute(
-                "SELECT clause_id, clause_path, body_text, locator_json FROM clauses WHERE doc_id = ?", (it.doc_id,)
+                "SELECT clause_id, clause_path, body_text, locator_json FROM clauses WHERE doc_id = ?",
+                (it.doc_id,),
             ).fetchall()
             recon_art = self.kb.conn.execute(
                 "SELECT artifact_id FROM artifacts WHERE doc_id = ? AND page_no = ? "
-                "AND artifact_kind IN ('reconstructed_page', 'purified_page') LIMIT 1",
+                "AND artifact_kind IN ('reconstructed_page', 'purified_page', 'purified_page_image', 'page_image', 'sheet_preview_png') "
+                "ORDER BY CASE WHEN artifact_kind = 'reconstructed_page' THEN 0 ELSE 1 END LIMIT 1",
                 (it.doc_id, it.page_no),
             ).fetchone()
-        overlays: list[dict[str, Any]] = []
-        for r in clause_rows:
-            loc = json.loads(str(r["locator_json"] or "{}"))
-            if int(loc.get("page", 1)) != it.page_no:
-                continue
-            bbox = loc.get("bbox") if isinstance(loc.get("bbox"), list) else []
-            conf_raw = loc.get("confidence")
-            overlays.append(
-                {
-                    "clause_id": str(r["clause_id"]),
-                    "clause_path": str(r["clause_path"]),
-                    "text": str(r["body_text"]),
-                    "body_text": str(r["body_text"]),
-                    "bbox": [float(v) for v in bbox[:4]],
-                    "confidence": float(conf_raw) if isinstance(conf_raw, (int, float)) else None,
-                    "locator": loc,
-                }
-            )
+
+        overlays: list[dict[str, Any]] = list(ocr_overlays)
+        if not overlays:
+            for r in clause_rows:
+                loc = json.loads(str(r["locator_json"] or "{}"))
+                if int(loc.get("page", 1)) != it.page_no:
+                    continue
+                bbox = loc.get("bbox") if isinstance(loc.get("bbox"), list) else []
+                conf_raw = loc.get("confidence")
+                overlays.append(
+                    {
+                        "clause_id": str(r["clause_id"]),
+                        "clause_path": str(r["clause_path"]),
+                        "text": str(r["body_text"]),
+                        "body_text": str(r["body_text"]),
+                        "bbox": [float(v) for v in bbox[:4]],
+                        "confidence": float(conf_raw) if isinstance(conf_raw, (int, float)) else None,
+                        "locator": loc,
+                    }
+                )
+
         recon_url = f"/api/v1/reader/artifacts/{recon_art['artifact_id']}" if recon_art else None
         return {
             "item": it.model_dump(),
-            "raw_pdf_url": f"/api/v1/reader/raw-pdf/{it.doc_id}",
+            "raw_pdf_url": f"/api/v1/reader/raw-pdf/{it.doc_id}" if pdf_path is not None else None,
             "crop_image_url": f"/api/v1/ocr-review/{it.alert_id}/crop.png",
             "reconstructed_image_url": recon_url,
             "overlays": overlays,
@@ -272,40 +310,6 @@ class CoreKbService:
                 return resolved
         return None
 
-    @staticmethod
-    def _render_pdf_bbox_png(
-        pdf_path: pathlib.Path,
-        page_no: int,
-        bbox: list[float],
-        cache_dest: pathlib.Path,
-    ) -> pathlib.Path | None:
-        if cache_dest.is_file():
-            return cache_dest
-        import pymupdf as fitz
-
-        doc = fitz.open(str(pdf_path))
-        try:
-            if doc.page_count == 0:
-                return None
-            idx = min(max(0, page_no - 1), doc.page_count - 1)
-            page = doc[idx]
-            w = float(page.rect.width)
-            h = float(page.rect.height)
-            clip: fitz.Rect | None = None
-            if len(bbox) == 4:
-                x0 = max(0.0, min(1.0, float(bbox[0]))) * w
-                y0 = max(0.0, min(1.0, float(bbox[1]))) * h
-                x1 = max(0.0, min(1.0, float(bbox[2]))) * w
-                y1 = max(0.0, min(1.0, float(bbox[3]))) * h
-                if x1 - x0 >= 4.0 and y1 - y0 >= 4.0:
-                    clip = fitz.Rect(x0, y0, x1, y1)
-            pix = page.get_pixmap(clip=clip, dpi=150)
-            cache_dest.parent.mkdir(parents=True, exist_ok=True)
-            cache_dest.write_bytes(pix.tobytes("png"))
-            return cache_dest
-        finally:
-            doc.close()
-
     async def stream_ocr_crop_png(self, alert_id: str) -> pathlib.Path | bytes:
         with self.kb.lock:
             row = self.kb.conn.execute(
@@ -324,7 +328,11 @@ class CoreKbService:
             safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", alert_id)
             cache_dest = self.workspace_dir / "vault" / doc_id / "crops" / f"{safe_name}.png"
             rendered = await asyncio.to_thread(
-                self._render_pdf_bbox_png, pdf_path, max(1, int(row["page_no"] or 1)), bbox, cache_dest
+                render_pdf_bbox_png_pdfium,
+                pdf_path,
+                max(1, int(row["page_no"] or 1)),
+                bbox,
+                cache_dest,
             )
             if rendered is not None:
                 return rendered
@@ -344,7 +352,7 @@ class CoreKbService:
             if mt == "text/html":
                 mt = "text/html; charset=utf-8"
             return disk_file, mt
-        if not rel_path and str(row["artifact_kind"] or "") == "figure":
+        if not rel_path and str(row["artifact_kind"] or "") in ("figure", "figure_crop"):
             pdf_path = self.resolve_raw_pdf_path(doc_id)
             if pdf_path is not None:
                 loc = json.loads(str(row["locator_json"] or "{}"))
@@ -353,18 +361,24 @@ class CoreKbService:
                 page_no = max(1, int(row["page_no"] or loc.get("page", 1) or 1))
                 safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", artifact_id)
                 cache_dest = self.workspace_dir / "vault" / doc_id / "artifacts" / f"{safe_name}.png"
-                rendered = await asyncio.to_thread(self._render_pdf_bbox_png, pdf_path, page_no, bbox, cache_dest)
+                rendered = await asyncio.to_thread(
+                    render_pdf_bbox_png_pdfium, pdf_path, page_no, bbox, cache_dest
+                )
                 if rendered is not None:
                     return rendered, "image/png"
         raise KeyError(f"Artifact not found on disk: {artifact_id}")
 
     async def resolve_ocr_anomaly(self, alert_id: str, action: Literal["FIXED", "IGNORED"]) -> dict[str, Any]:
         with self.kb.lock:
-            cur = self.kb.conn.execute("SELECT alert_id FROM quality_alerts WHERE alert_id = ?", (alert_id,)).fetchone()
+            cur = self.kb.conn.execute(
+                "SELECT alert_id FROM quality_alerts WHERE alert_id = ?", (alert_id,)
+            ).fetchone()
             if not cur:
                 raise KeyError(f"alert_id not found: {alert_id}")
             with self.kb.conn:
-                self.kb.conn.execute("UPDATE quality_alerts SET review_status = ? WHERE alert_id = ?", (action, alert_id))
+                self.kb.conn.execute(
+                    "UPDATE quality_alerts SET review_status = ? WHERE alert_id = ?", (action, alert_id)
+                )
         return {"alert_id": alert_id, "review_status": action}
 
     async def list_kb_docs(self, enterprise_id: str | None = None) -> list[dict[str, Any]]:
@@ -387,15 +401,21 @@ class CoreKbService:
     async def delete_kb_doc(self, doc_id: str) -> dict[str, Any]:
         res = self.kb.delete_document_with_tombstone(doc_id)
         self.lance.delete_doc_probes(doc_id)
+        self.kb.record_outbox_and_watermark(
+            op_type="DELETE_DOC",
+            payload={"doc_id": doc_id},
+            lance_version=self.lance.table_version,
+            status="COMMITTED",
+        )
         shutil.rmtree(self.workspace_dir / "vault" / doc_id, ignore_errors=True)
         return res
 
     async def lookup_clause_for_reader(self, anchor_uri_or_clause_id: str) -> ReaderLookupResponse:
         with self.kb.lock:
             row = self.kb.conn.execute(
-                # Same projection as HybridKbSearchEngine._fetch_candidate_cards (assemble_evidence_hit needs norm_std_code)
                 "SELECT c.*, d.title AS doc_title, d.std_code_raw, d.norm_std_code, d.version_tag, "
-                "d.doc_role, d.enterprise_id, d.genre_adapter, d.language, d.region_code, d.authority_tier "
+                "d.corpus_layer, d.doc_role, d.enterprise_id, d.genre_adapter, d.language, d.region_code, "
+                "d.authority_tier "
                 "FROM clauses c JOIN documents d ON c.doc_id = d.doc_id "
                 "WHERE c.clause_id = ? OR c.anchor_uri = ? LIMIT 1",
                 (anchor_uri_or_clause_id, anchor_uri_or_clause_id),
@@ -403,9 +423,10 @@ class CoreKbService:
         if row:
             rec = dict(row)
             hit = self.searcher.assemble_single_clause_hit(rec, enterprise_id=rec.get("enterprise_id"))
-            return ReaderLookupResponse(status="OK", clause=hit, raw_pdf_url=f"/api/v1/reader/raw-pdf/{hit.doc_id}")
+            return ReaderLookupResponse(
+                status="OK", clause=hit, raw_pdf_url=f"/api/v1/reader/raw-pdf/{hit.doc_id}"
+            )
 
-        # Check tombstone_docs for friendly degradation instead of 500/404 crash (BM-07)
         doc_prefix = anchor_uri_or_clause_id.split("::", 1)[0]
         with self.kb.lock:
             tomb = self.kb.conn.execute(
@@ -426,7 +447,9 @@ class CoreKbService:
 
     def resolve_raw_pdf_path(self, doc_id: str) -> pathlib.Path | None:
         with self.kb.lock:
-            row = self.kb.conn.execute("SELECT source_file_path FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
+            row = self.kb.conn.execute(
+                "SELECT source_file_path FROM documents WHERE doc_id = ?", (doc_id,)
+            ).fetchone()
         if row and row["source_file_path"]:
             p = pathlib.Path(str(row["source_file_path"]))
             if p.is_file() and p.suffix.lower() == ".pdf":

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Dual-mode in-place OCR hotfix (TEXT_FIX / IMAGE_TO_TEXT) with single-card incremental re-indexing."""
+"""Dual-mode in-place OCR hotfix (`TEXT_FIX` / `IMAGE_TO_TEXT`) with single-card incremental re-indexing & MVCC outbox."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from .units import append_metric_reference_brackets
 
 
 class InPlaceHotfixEngine:
-    """Applies TEXT_FIX / IMAGE_TO_TEXT override_ops and refreshes only the touched card's probes."""
+    """Applies `TEXT_FIX` / `IMAGE_TO_TEXT` `override_ops` and refreshes only the touched card's primary probe."""
 
     def __init__(self, sqlite_kb: SqliteKbStore, lance_index: LanceProbeIndex) -> None:
         self.kb = sqlite_kb
@@ -70,7 +70,6 @@ class InPlaceHotfixEngine:
         new_digest = compute_card_normative_digest(display_body, deontic_level=new_deontic, is_mandatory_bold=is_bold)
         p_hash, s_hash = compute_affix_hashes(display_body)
 
-        # Preserve existing bm25_crumb header stamp from primary probe so subject stamping stays intact
         with self.kb.lock:
             old_probe = self.kb.conn.execute(
                 "SELECT bm25_crumb, chunk_kind FROM search_probes WHERE chunk_id = ?",
@@ -124,12 +123,23 @@ class InPlaceHotfixEngine:
                 "original_normative_digest, patched_text, operator_note, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
-                    op_id, str(row["file_sha256"]), doc_id, clause_id, anchor_uri, page_no,
-                    op_type, json.dumps(loc, ensure_ascii=False, sort_keys=True),
-                    json.dumps(bbox_list), p_hash, s_hash, old_digest, display_body, operator_note, now_ts,
+                    op_id,
+                    str(row["file_sha256"]),
+                    doc_id,
+                    clause_id,
+                    anchor_uri,
+                    page_no,
+                    op_type,
+                    json.dumps(loc, ensure_ascii=False, sort_keys=True),
+                    json.dumps(bbox_list),
+                    p_hash,
+                    s_hash,
+                    old_digest,
+                    display_body,
+                    operator_note,
+                    now_ts,
                 ),
             )
-            # Content hash (normative_digest) updates; status hash (meta_hash) stays unchanged!
             self.kb.conn.execute(
                 "UPDATE clauses SET body_text = ?, deontic_level = ?, normative_digest = ?, "
                 "verification_state = 'HUMAN_VERIFIED' WHERE clause_id = ?",
@@ -148,11 +158,9 @@ class InPlaceHotfixEngine:
                     f"{row['chapter_crumb']} {display_body}",
                 ),
             )
-            # Replace ONLY primary probe `::p0`, preserving `table_row / statute_paragraph / sds_section_prop` sub-probes!
             self.kb.conn.execute("DELETE FROM probes_fts_trigram WHERE chunk_id = ?", (primary_chunk_id,))
             self.kb.conn.execute("DELETE FROM search_probes WHERE chunk_id = ?", (primary_chunk_id,))
             self.kb._insert_probes_in_tx([new_probe])
-            # Auto-resolve pending OCR quality alerts on this clause or same page
             self.kb.conn.execute(
                 "UPDATE quality_alerts SET review_status = 'FIXED' "
                 "WHERE review_status = 'PENDING' AND (owner_clause_id = ? OR (doc_id = ? AND page_no = ?))",
@@ -160,6 +168,13 @@ class InPlaceHotfixEngine:
             )
 
         self.lance.upsert_probes([new_probe])
+        self.kb.record_outbox_and_watermark(
+            op_type="REPLAY_PATCH",
+            payload={"op_id": op_id, "clause_id": clause_id},
+            lance_version=self.lance.table_version,
+            probes=[new_probe],
+            status="COMMITTED",
+        )
         return {
             "status": "SYNCED",
             "op_id": op_id,
@@ -171,7 +186,7 @@ class InPlaceHotfixEngine:
         }
 
     def replay_existing_overrides(self) -> int:
-        """Replay restored override_ops onto matching clauses in kb_store & LanceDB (BM-08)."""
+        """Replay restored `override_ops` onto matching clauses in `kb_store` & LanceDB (BM-08)."""
         with self.kb.lock:
             ops = self.kb.conn.execute(
                 "SELECT op_id, clause_id, anchor_uri, file_sha256, op_type, patched_text, crop_bbox_json "
@@ -188,13 +203,12 @@ class InPlaceHotfixEngine:
                     (target, target),
                 ).fetchone()
             if exists and str(exists["body_text"]) != str(op["patched_text"]):
-                # Apply directly without inserting a duplicate override_op row
                 cid = str(exists["clause_id"])
-                self._sync_restored_clause_text(cid, str(op["patched_text"]))
+                self._sync_restored_clause_text(cid, str(op["patched_text"]), op_id=str(op["op_id"]))
                 applied += 1
         return applied
 
-    def _sync_restored_clause_text(self, clause_id: str, patched_text: str) -> None:
+    def _sync_restored_clause_text(self, clause_id: str, patched_text: str, *, op_id: str = "") -> None:
         primary_chunk_id = f"{clause_id}::p0"
         with self.kb.lock:
             row = self.kb.conn.execute(
@@ -264,3 +278,10 @@ class InPlaceHotfixEngine:
             self.kb.conn.execute("DELETE FROM search_probes WHERE chunk_id = ?", (primary_chunk_id,))
             self.kb._insert_probes_in_tx([probe])
         self.lance.upsert_probes([probe])
+        self.kb.record_outbox_and_watermark(
+            op_type="REPLAY_PATCH",
+            payload={"op_id": op_id, "clause_id": clause_id},
+            lance_version=self.lance.table_version,
+            probes=[probe],
+            status="COMMITTED",
+        )

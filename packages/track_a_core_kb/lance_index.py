@@ -1,81 +1,305 @@
 # SPDX-License-Identifier: MIT
-"""LanceDB probe vector store (1:1 RAG_CHUNKS_SCHEMA) & unified multilingual embedder."""
+"""LanceDB 1024-dim probe store (1:1 `RAG_CHUNKS_SCHEMA`), offline Jieba dual-field Tantivy BM25, & Qwen3 embedder.
+
+REDLINE: Zero pseudo-hash vectors (`_hash_embed_one` and `_BILINGUAL_CONCEPT_PAIRS` physically removed).
+Preserves exported symbol names (`LANCE_TABLE_NAME`, `LanceProbeIndex`, `UnifiedMultilingualEmbedder`,
+`build_rag_chunks_schema`) for zero-breakage compatibility with `integration_server/readonly_kb.py`.
+"""
 
 from __future__ import annotations
 
-import hashlib
+import atexit
+import contextlib
 import os
 import pathlib
-import re
+import socket
+import subprocess
+import sys
 import threading
+import time
+from collections.abc import Generator, Sequence
 from typing import Any, Protocol
 
 import httpx
 import jieba
 import lancedb
-import numpy as np
 import pyarrow as pa
+from lancedb.index import FTS
+from rag_retrieval.config import DEFAULT_QUERY_INSTRUCT
+from rag_retrieval.lance_store import (
+    BM25_COLUMNS,
+    DEFAULT_BM25_BOOSTS,
+    DEFAULT_EHS_TERMS,
+    ensure_offline_lance_models,
+)
+from rag_retrieval.llama_runtime import EMBED_DIM, Qwen3EmbeddingClient
 
 from contracts.py.models import SearchProbeChunk
 
-LANCE_TABLE_NAME = "rag_chunks"
-DEFAULT_EMBED_DIM = 256
-
-# Data-driven bilingual general technical morpheme table (zero industry if/else branches)
-_BILINGUAL_CONCEPT_PAIRS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("CONCEPT_EXHAUST_VENT", ("排风", "排气", "通风", "风速", "风量", "exhaust", "ventilation", "airflow", "duct")),
-    ("CONCEPT_WET_CLEAN", ("湿法", "清洗", "槽体", "清洗机", "wet", "cleaning", "bench", "bath", "rinse")),
-    ("CONCEPT_EQUIPMENT", ("设备", "装置", "机台", "设施", "equipment", "apparatus", "system", "tool")),
-    ("CONCEPT_INTERLOCK", ("联锁", "互锁", "切断", "报警", "interlock", "shutdown", "alarm", "trip")),
-    ("CONCEPT_SAFETY_REQ", ("安全", "防护", "要求", "规范", "safety", "protection", "requirement", "hazard")),
-    ("CONCEPT_FIRE_EXPL", ("防火", "消防", "间距", "防爆", "动火", "明火", "fire", "explosion", "hotwork", "flame", "clearance")),
-    ("CONCEPT_CHEM_EXPOSURE", ("接触", "浓度", "限值", "容许", "泄漏", "检测", "exposure", "concentration", "limit", "oel", "leak", "detector")),
-    ("CONCEPT_ELEC_GROUND", ("接地", "电气", "静电", "断电", "grounding", "electrical", "esd", "power")),
-    ("CONCEPT_PRESSURE_FLOW", ("压力", "压差", "负压", "流量", "pressure", "vacuum", "differential", "flow")),
-    ("CONCEPT_PPE_CONTROL", ("个体防护", "护目镜", "呼吸器", "手套", "劳保", "ppe", "respirator", "goggles", "gloves")),
+from .chemical_aliases import all_chemical_jieba_terms
+from .runtime_flags import (
+    CREATE_NO_WINDOW_FLAG,
+    bind_process_to_kill_on_close_job,
+    close_job_handle,
+    get_retrieval_profile_override,
+    normalize_openai_base_url,
+    require_real_engines,
 )
-_TOKEN_RE = re.compile(r"[a-z0-9]+(?:[-./][a-z0-9]+)*|[\u4e00-\u9fff]+", re.IGNORECASE)
+
+LANCE_TABLE_NAME = "rag_chunks"
+DEFAULT_EMBED_DIM = EMBED_DIM  # 1024
+
+_DEFAULT_LLAMA_SERVER_EXE = pathlib.Path(r"C:\RAG-Bench\models\llama-cpu\llama-server.exe")
+_DEFAULT_QWEN3_EMBED_GGUF = pathlib.Path(r"C:\RAG-Bench\models\Qwen3-Embedding-0.6B-Q8_0.gguf")
+_DEFAULT_VENDOR_LANCE_MODELS = pathlib.Path(r"C:\RAG-Bench\exp_b2_corpus_ws\vendor\lance_models")
+_FORBIDDEN_HINDSIGHT_PORTS = frozenset({8888, 8082})
+_FTS_STOP_WORDS = [" ", "\t", "\n", "\r", "|", "—"]
+
 _JIEBA_INIT_LOCK = threading.Lock()
 _JIEBA_READY = False
+_LANCE_ENV_LOCK = threading.RLock()
 
 
 def ensure_jieba_ready() -> None:
+    """Initialize Python Jieba once with `DEFAULT_EHS_TERMS` and chemical colloquial terms."""
     global _JIEBA_READY
     if _JIEBA_READY:
         return
     with _JIEBA_INIT_LOCK:
         if not _JIEBA_READY:
             jieba.initialize()
+            for entry in DEFAULT_EHS_TERMS:
+                parts = entry.strip().split()
+                if parts:
+                    jieba.add_word(parts[0], freq=int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 50000)
+            for chem_word in all_chemical_jieba_terms():
+                jieba.add_word(chem_word, freq=50000)
             _JIEBA_READY = True
 
 
+def resolve_lance_models_home(fallback_workspace_dir: pathlib.Path | None = None) -> pathlib.Path:
+    """Resolve offline LanceDB Jieba dictionary root, prioritizing `C:\\RAG-Bench\\exp_b2_corpus_ws\\vendor\\lance_models`."""
+    env_home = os.environ.get("LANCE_LANGUAGE_MODEL_HOME", "").strip()
+    if env_home:
+        p_env = pathlib.Path(env_home)
+        if (p_env / "jieba" / "default" / "config.json").is_file():
+            return p_env.resolve()
+
+    if (_DEFAULT_VENDOR_LANCE_MODELS / "jieba" / "default" / "config.json").is_file():
+        with _LANCE_ENV_LOCK:
+            os.environ["LANCE_LANGUAGE_MODEL_HOME"] = str(_DEFAULT_VENDOR_LANCE_MODELS)
+        return _DEFAULT_VENDOR_LANCE_MODELS
+
+    ws = (fallback_workspace_dir or pathlib.Path.cwd()).resolve()
+    return ensure_offline_lance_models(ws)
+
+
+@contextlib.contextmanager
+def _scoped_lance_models_env(models_dir: pathlib.Path) -> Generator[None, None, None]:
+    with _LANCE_ENV_LOCK:
+        os.environ["LANCE_LANGUAGE_MODEL_HOME"] = str(models_dir)
+        yield
+
+
 def build_rag_chunks_schema(embed_dim: int = DEFAULT_EMBED_DIM) -> pa.Schema:
-    """Exact 23-column LanceDB schema matching RAG-Retrieval RAG_CHUNKS_SCHEMA."""
-    return pa.schema([
-        pa.field("chunk_id", pa.utf8(), nullable=False),
-        pa.field("clause_id", pa.utf8(), nullable=False),
-        pa.field("parent_chunk_id", pa.utf8(), nullable=True),
-        pa.field("chunk_kind", pa.utf8(), nullable=False),
-        pa.field("doc_id", pa.utf8(), nullable=False),
-        pa.field("corpus_layer", pa.utf8(), nullable=False),
-        pa.field("norm_std_code", pa.utf8(), nullable=False),
-        pa.field("std_family", pa.utf8(), nullable=False),
-        pa.field("version_tag", pa.utf8(), nullable=False),
-        pa.field("clause_path", pa.utf8(), nullable=False),
-        pa.field("anchor_uri", pa.utf8(), nullable=False),
-        pa.field("effective_from", pa.int64(), nullable=False),
-        pa.field("effective_to", pa.int64(), nullable=False),
-        pa.field("status", pa.utf8(), nullable=False),
-        pa.field("is_mandatory_bold", pa.bool_(), nullable=False),
-        pa.field("deontic_level", pa.int32(), nullable=False),
-        pa.field("verification_state", pa.utf8(), nullable=False),
-        pa.field("text_clean", pa.utf8(), nullable=False),
-        pa.field("bm25_body", pa.utf8(), nullable=False),
-        pa.field("bm25_crumb", pa.utf8(), nullable=False),
-        pa.field("embedding_status", pa.utf8(), nullable=False),
-        pa.field("embedding_model", pa.utf8(), nullable=True),
-        pa.field("dense_vec", pa.list_(pa.float32(), embed_dim), nullable=True),
-    ])
+    """Exact 23-column LanceDB schema 1:1 aligned with `rag_retrieval.lance_store.RAG_CHUNKS_SCHEMA`."""
+    return pa.schema(
+        [
+            pa.field("chunk_id", pa.utf8(), nullable=False),
+            pa.field("clause_id", pa.utf8(), nullable=False),
+            pa.field("parent_chunk_id", pa.utf8(), nullable=True),
+            pa.field("chunk_kind", pa.utf8(), nullable=False),
+            pa.field("doc_id", pa.utf8(), nullable=False),
+            pa.field("corpus_layer", pa.utf8(), nullable=False),
+            pa.field("norm_std_code", pa.utf8(), nullable=False),
+            pa.field("std_family", pa.utf8(), nullable=False),
+            pa.field("version_tag", pa.utf8(), nullable=False),
+            pa.field("clause_path", pa.utf8(), nullable=False),
+            pa.field("anchor_uri", pa.utf8(), nullable=False),
+            pa.field("effective_from", pa.int64(), nullable=False),
+            pa.field("effective_to", pa.int64(), nullable=False),
+            pa.field("status", pa.utf8(), nullable=False),
+            pa.field("is_mandatory_bold", pa.bool_(), nullable=False),
+            pa.field("deontic_level", pa.int32(), nullable=False),
+            pa.field("verification_state", pa.utf8(), nullable=False),
+            pa.field("text_clean", pa.utf8(), nullable=False),
+            pa.field("bm25_body", pa.utf8(), nullable=False),
+            pa.field("bm25_crumb", pa.utf8(), nullable=False),
+            pa.field("embedding_status", pa.utf8(), nullable=False),
+            pa.field("embedding_model", pa.utf8(), nullable=True),
+            pa.field("dense_vec", pa.list_(pa.float32(), embed_dim), nullable=True),
+        ]
+    )
+
+
+def _pick_free_loopback_port() -> int:
+    for _ in range(16):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = int(sock.getsockname()[1])
+        if port not in _FORBIDDEN_HINDSIGHT_PORTS:
+            return port
+    raise RuntimeError("Failed to allocate a free loopback port outside reserved ports")
+
+
+class ManagedLocalLlamaEmbedServer:
+    """Win32 Job Object (`KILL_ON_JOB_CLOSE` + `CREATE_NO_WINDOW`) + Idle-TTL managed local `llama-server.exe`."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._job_handle: int | None = None
+        self._base_url: str | None = None
+        self._last_used_mono: float = 0.0
+        self._watchdog_started = False
+        self._closed_permanently = False
+
+    @staticmethod
+    def _resolve_assets() -> tuple[pathlib.Path, pathlib.Path]:
+        exe = pathlib.Path(os.environ.get("RAG8_LLAMA_SERVER_EXE", str(_DEFAULT_LLAMA_SERVER_EXE))).resolve()
+        gguf = pathlib.Path(os.environ.get("RAG8_EMBED_GGUF_PATH", str(_DEFAULT_QWEN3_EMBED_GGUF))).resolve()
+        if not exe.is_file():
+            raise FileNotFoundError(f"Local llama-server executable not found: {exe}")
+        if not gguf.is_file():
+            raise FileNotFoundError(f"Local Qwen3-Embedding-0.6B GGUF model not found: {gguf}")
+        return exe, gguf
+
+    @staticmethod
+    def _idle_ttl_sec() -> float:
+        raw = os.environ.get("RAG8_EMBED_IDLE_TTL_SEC", "60").strip()
+        try:
+            return max(5.0, float(raw))
+        except ValueError:
+            return 60.0
+
+    def ensure_started(self) -> str:
+        with self._lock:
+            self._last_used_mono = time.monotonic()
+            if self._proc is not None and self._proc.poll() is None and self._base_url:
+                return self._base_url
+
+            self._stop_locked()
+            exe, gguf = self._resolve_assets()
+            port = _pick_free_loopback_port()
+            base_url = f"http://127.0.0.1:{port}"
+
+            proc = subprocess.Popen(
+                [
+                    str(exe),
+                    "-m",
+                    str(gguf),
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    str(port),
+                    "--embedding",
+                    "--pooling",
+                    "last",
+                    "-c",
+                    "8192",
+                    "-b",
+                    "8192",
+                    "-ub",
+                    "8192",
+                ],
+                cwd=str(exe.parent),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=CREATE_NO_WINDOW_FLAG,
+            )
+            job_handle: int | None = None
+            raw_handle = getattr(proc, "_handle", None)
+            if sys.platform == "win32" and isinstance(raw_handle, int):
+                try:
+                    job_handle = bind_process_to_kill_on_close_job(raw_handle)
+                except Exception:
+                    proc.kill()
+                    proc.wait(timeout=3.0)
+                    raise
+
+            ready = False
+            deadline = time.monotonic() + 25.0
+            with httpx.Client(timeout=0.8, trust_env=False) as client:
+                while time.monotonic() < deadline:
+                    if proc.poll() is not None:
+                        break
+                    try:
+                        resp = client.get(f"{base_url}/health")
+                        if resp.status_code == 200:
+                            ready = True
+                            break
+                    except httpx.HTTPError:
+                        pass
+                    time.sleep(0.08)
+
+            if not ready:
+                try:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait(timeout=3.0)
+                finally:
+                    close_job_handle(job_handle)
+                raise RuntimeError(f"Local llama-server failed to become healthy on {base_url}")
+
+            self._proc = proc
+            self._job_handle = job_handle
+            self._base_url = base_url
+            self._last_used_mono = time.monotonic()
+            self._ensure_watchdog_locked()
+            return base_url
+
+    def touch(self) -> None:
+        with self._lock:
+            self._last_used_mono = time.monotonic()
+
+    def _ensure_watchdog_locked(self) -> None:
+        if self._watchdog_started:
+            return
+        self._watchdog_started = True
+        t = threading.Thread(target=self._watchdog_loop, name="rag8-llama-embed-ttl", daemon=True)
+        t.start()
+
+    def _watchdog_loop(self) -> None:
+        while not self._closed_permanently:
+            time.sleep(2.0)
+            with self._lock:
+                if self._proc is None:
+                    continue
+                if (time.monotonic() - self._last_used_mono) >= self._idle_ttl_sec():
+                    self._stop_locked()
+
+    def _stop_locked(self) -> None:
+        proc = self._proc
+        self._proc = None
+        job_handle = self._job_handle
+        self._job_handle = None
+        self._base_url = None
+        if proc is not None:
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=4.0)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=3.0)
+        close_job_handle(job_handle)
+
+    def shutdown(self) -> None:
+        with self._lock:
+            self._stop_locked()
+
+
+_MANAGED_EMBED_SERVER = ManagedLocalLlamaEmbedServer()
+
+
+def shutdown_managed_embed_server() -> None:
+    """Explicitly stop the managed local `llama-server.exe` child process if active."""
+    _MANAGED_EMBED_SERVER.shutdown()
+
+
+atexit.register(shutdown_managed_embed_server)
 
 
 class EmbeddingRulerProtocol(Protocol):
@@ -87,63 +311,95 @@ class EmbeddingRulerProtocol(Protocol):
 
 
 class UnifiedMultilingualEmbedder:
-    """Single shared embedding ruler (Qwen3-Embedding HTTP or deterministic offline multilingual hashing)."""
+    """Real 1024-dim `Qwen3-Embedding-0.6B` embedder delegating to `rag_retrieval.llama_runtime.Qwen3EmbeddingClient`."""
 
     def __init__(self, embed_dim: int = DEFAULT_EMBED_DIM, endpoint_url: str | None = None) -> None:
-        self.embed_dim = embed_dim
-        self.endpoint_url = endpoint_url or os.environ.get("RAG8_EMBED_URL")
-        self.model_name = "Qwen3-Embedding" if self.endpoint_url else f"Qwen3-UnifiedHash-{embed_dim}"
+        self.embed_dim = int(embed_dim)
+        profile_override = get_retrieval_profile_override()
+        self.is_lexical_only = profile_override == "cpu_lexical"
+
+        raw_url = endpoint_url or os.environ.get("RAG8_EMBED_URL") or os.environ.get("RAG8_LLAMA_SWAP_URL")
+        self.base_url = normalize_openai_base_url(raw_url)
+        if self.base_url:
+            for forbidden_p in _FORBIDDEN_HINDSIGHT_PORTS:
+                if f":{forbidden_p}" in self.base_url:
+                    raise ValueError(
+                        f"Forbidden port :{forbidden_p} in embedding URL {self.base_url!r} (Hindsight VRAM ban)"
+                    )
+
+        self.model_name = "cpu_lexical_only" if self.is_lexical_only else "qwen3-embedding-0.6b"
         self.call_count = 0
-        if not self.endpoint_url:
-            ensure_jieba_ready()
+        ensure_jieba_ready()
+
+    def _get_client(self) -> Qwen3EmbeddingClient:
+        if self.base_url:
+            eff_url = self.base_url
+        else:
+            eff_url = _MANAGED_EMBED_SERVER.ensure_started()
+            _MANAGED_EMBED_SERVER.touch()
+        return Qwen3EmbeddingClient(
+            base_url=eff_url,
+            model=self.model_name,
+            embed_dim=self.embed_dim,
+        )
 
     def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        """Embed document probe texts into normalized 1024-dim `Qwen3-Embedding-0.6B` vectors (no query prefix)."""
         if not texts:
             return []
+        if self.is_lexical_only:
+            return []
+        client = self._get_client()
         self.call_count += len(texts)
-        if self.endpoint_url:
-            resp = httpx.post(
-                self.endpoint_url,
-                json={"model": "Qwen3-Embedding", "input": texts},
-                timeout=30.0,
+        vecs, _ = client.embed_documents(texts, batch_size=32)
+        if not self.base_url:
+            _MANAGED_EMBED_SERVER.touch()
+        if vecs is None or len(vecs) != len(texts):
+            raise RuntimeError(
+                f"Qwen3EmbeddingClient failed to compute {self.embed_dim}-dim document embeddings "
+                f"(base_url={client.base_url!r})"
             )
-            resp.raise_for_status()
-            data = resp.json()["data"]
-            return [[float(x) for x in item["embedding"][: self.embed_dim]] for item in data]
-        return [self._hash_embed_one(t) for t in texts]
+        return vecs
 
-    def _hash_embed_one(self, text: str) -> list[float]:
-        vec = np.zeros(self.embed_dim, dtype=np.float32)
-        low = text.lower()
-        features: list[tuple[str, float]] = []
-        for seg in _TOKEN_RE.findall(low):
-            if any("\u4e00" <= c <= "\u9fff" for c in seg):
-                ensure_jieba_ready()
-                for w in jieba.cut_for_search(seg):
-                    if w.strip():
-                        features.append((w, 1.0))
-                for i in range(len(seg) - 1):
-                    features.append((seg[i : i + 2], 0.7))
-            else:
-                features.append((seg, 1.1))
-        for concept_id, triggers in _BILINGUAL_CONCEPT_PAIRS:
-            if any(tr in low for tr in triggers):
-                features.append((concept_id, 2.2))
-        for feat, weight in features:
-            digest = hashlib.blake2b(feat.encode("utf-8"), digest_size=8).digest()
-            idx = int.from_bytes(digest[:4], "little") % self.embed_dim
-            sign = 1.0 if (digest[4] & 1) == 0 else -1.0
-            vec[idx] += np.float32(sign * weight)
-        norm = float(np.linalg.norm(vec))
-        if norm > 1e-8:
-            vec /= np.float32(norm)
-        else:
-            vec[0] = np.float32(1.0)
-        return vec.tolist()
+    def embed_queries(
+        self,
+        queries: Sequence[str],
+        *,
+        instruct: str = DEFAULT_QUERY_INSTRUCT,
+    ) -> list[list[float]]:
+        """Embed user queries with `DEFAULT_QUERY_INSTRUCT` prefix into normalized 1024-dim vectors."""
+        q_list = [str(q) for q in queries]
+        if not q_list:
+            return []
+        if self.is_lexical_only:
+            return []
+        client = self._get_client()
+        self.call_count += len(q_list)
+        vecs, _ = client.embed_queries(q_list, instruct=instruct)
+        if not self.base_url:
+            _MANAGED_EMBED_SERVER.touch()
+        if vecs is None or len(vecs) != len(q_list):
+            raise RuntimeError(
+                f"Qwen3EmbeddingClient failed to compute {self.embed_dim}-dim query embeddings "
+                f"(base_url={client.base_url!r})"
+            )
+        return vecs
+
+
+def _embed_query_with_ruler(embedder: Any, query: str) -> list[float] | None:
+    """Support both `UnifiedMultilingualEmbedder.embed_queries` and custom test `EmbeddingRulerProtocol.embed_texts`."""
+    if getattr(embedder, "is_lexical_only", False):
+        return None
+    embed_q_fn = getattr(embedder, "embed_queries", None)
+    if callable(embed_q_fn):
+        res = embed_q_fn([query])
+        return res[0] if res else None
+    res = embedder.embed_texts([query])
+    return res[0] if res else None
 
 
 class LanceProbeIndex:
-    """LanceDB dense probe index supporting incremental clause hotfix & zero-embed status flips."""
+    """LanceDB 1024-dim probe vector + dual-field Tantivy Jieba BM25 index."""
 
     def __init__(
         self,
@@ -153,31 +409,102 @@ class LanceProbeIndex:
         self.lance_dir = pathlib.Path(lance_dir)
         self.lance_dir.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._lance_models_dir = resolve_lance_models_home(self.lance_dir.parent)
         self.embedder = embedder or UnifiedMultilingualEmbedder()
         self.schema = build_rag_chunks_schema(self.embedder.embed_dim)
-        self.db = lancedb.connect(str(self.lance_dir))
-        self.table = self._ensure_table()
+        with _scoped_lance_models_env(self._lance_models_dir):
+            self.db = lancedb.connect(str(self.lance_dir))
+            self.table = self._ensure_table()
+
+    def _get_lock(self) -> threading.RLock:
+        # Compatible with ReadOnlyLanceProbeIndex which bypasses super().__init__
+        lck = getattr(self, "_lock", None)
+        if lck is None:
+            lck = threading.RLock()
+            self._lock = lck
+        return lck
+
+    def _get_models_dir(self) -> pathlib.Path:
+        mdir = getattr(self, "_lance_models_dir", None)
+        if mdir is None:
+            mdir = resolve_lance_models_home(self.lance_dir.parent)
+            self._lance_models_dir = mdir
+        return mdir
 
     def _ensure_table(self) -> Any:
-        existing = set(self.db.list_tables().tables if hasattr(self.db.list_tables(), "tables") else self.db.list_tables())
+        listed = self.db.list_tables()
+        existing = set(listed.tables if hasattr(listed, "tables") else listed)
         if LANCE_TABLE_NAME in existing:
-            return self.db.open_table(LANCE_TABLE_NAME)
+            tbl = self.db.open_table(LANCE_TABLE_NAME)
+            try:
+                vec_field = tbl.schema.field("dense_vec")
+                if hasattr(vec_field.type, "list_size") and int(vec_field.type.list_size) != int(self.embedder.embed_dim):
+                    self.db.drop_table(LANCE_TABLE_NAME)
+                    return self.db.create_table(LANCE_TABLE_NAME, schema=self.schema)
+            except KeyError:
+                pass
+            return tbl
         return self.db.create_table(LANCE_TABLE_NAME, schema=self.schema)
+
+    @property
+    def table_version(self) -> int:
+        try:
+            return int(self.table.version)
+        except (AttributeError, OSError, RuntimeError, ValueError):
+            return 0
 
     @staticmethod
     def _esc(val: str) -> str:
         return val.replace("'", "''")
 
+    def _indexed_fts_columns(self) -> set[str]:
+        indexed: set[str] = set()
+        with contextlib.suppress(AttributeError, OSError, RuntimeError, ValueError):
+            for idx in self.table.list_indices():
+                idx_type = getattr(idx, "index_type", None) or (idx.get("index_type") if isinstance(idx, dict) else None)
+                cols = getattr(idx, "columns", None) or (idx.get("columns") if isinstance(idx, dict) else [])
+                if str(idx_type).upper() == "FTS":
+                    indexed.update(str(c) for c in cols)
+        return indexed
+
+    def _ensure_fts_and_optimize_locked(self) -> None:
+        if self.table.count_rows() == 0:
+            return
+        models_dir = self._get_models_dir()
+        desired = ["text_clean", *BM25_COLUMNS]
+        already = self._indexed_fts_columns()
+        missing = [c for c in desired if c not in already]
+        with _scoped_lance_models_env(models_dir):
+            if missing:
+                fts_cfg = FTS(
+                    base_tokenizer="jieba/default",
+                    with_position=True,
+                    max_token_length=128,
+                    remove_stop_words=True,
+                    custom_stop_words=list(_FTS_STOP_WORDS),
+                )
+                for col in missing:
+                    self.table.create_index(col, config=fts_cfg)
+            self.table.optimize()
+
     def upsert_probes(self, probes: list[SearchProbeChunk], *, precomputed_only: bool = False) -> int:
         if not probes:
             return 0
-        need_idx = [i for i, p in enumerate(probes) if p.dense_vec is None and not precomputed_only]
+        is_lex_only = bool(getattr(self.embedder, "is_lexical_only", False))
+        need_idx = [i for i, p in enumerate(probes) if p.dense_vec is None and not precomputed_only and not is_lex_only]
         if need_idx:
             vecs = self.embedder.embed_texts([probes[i].text_clean for i in need_idx])
+            if len(vecs) != len(need_idx):
+                raise RuntimeError(f"Embedder returned {len(vecs)} vectors for {len(need_idx)} probes")
             for idx_pos, vec in zip(need_idx, vecs, strict=True):
                 probes[idx_pos].dense_vec = vec
                 probes[idx_pos].embedding_status = "READY"
                 probes[idx_pos].embedding_model = self.embedder.model_name
+        else:
+            for p in probes:
+                if p.dense_vec is None:
+                    p.embedding_status = "PENDING"
+                    p.embedding_model = None
 
         chunk_ids = ", ".join(f"'{self._esc(p.chunk_id)}'" for p in probes)
         rows = [
@@ -208,24 +535,38 @@ class LanceProbeIndex:
             }
             for p in probes
         ]
-        with self._lock:
+        with self._get_lock():
             self.table.delete(f"chunk_id IN ({chunk_ids})")
-            self.table.add(pa.Table.from_pylist(rows, schema=self.schema))
+            self.table.add(pa.Table.from_pylist(rows, schema=self.schema), on_bad_vectors="null")
+            self._ensure_fts_and_optimize_locked()
         return len(rows)
 
     def replace_clause_probes(self, clause_id: str, new_probes: list[SearchProbeChunk]) -> int:
-        with self._lock:
+        with self._get_lock():
             self.table.delete(f"clause_id = '{self._esc(clause_id)}'")
             return self.upsert_probes(new_probes)
 
     def update_clause_status_scalar_only(self, clause_id: str, new_status: str) -> None:
         """Update status scalar in LanceDB with ZERO embedding recomputation."""
-        with self._lock:
+        with self._get_lock():
             self.table.update(where=f"clause_id = '{self._esc(clause_id)}'", values={"status": new_status})
 
     def delete_doc_probes(self, doc_id: str) -> None:
-        with self._lock:
+        with self._get_lock():
             self.table.delete(f"doc_id = '{self._esc(doc_id)}'")
+            if self.table.count_rows() > 0:
+                with _scoped_lance_models_env(self._get_models_dir()):
+                    self.table.optimize()
+
+    def has_embedded_rows(self) -> bool:
+        if self.table.count_rows() == 0:
+            return False
+        try:
+            arrow_meta = self.table.to_lance().to_table(columns=["embedding_status"])
+            statuses = set(arrow_meta.column("embedding_status").to_pylist())
+            return bool(statuses & {"EMBEDDED", "READY"})
+        except (AttributeError, OSError, RuntimeError, ValueError):
+            return True
 
     def vector_search(
         self,
@@ -234,14 +575,105 @@ class LanceProbeIndex:
         limit: int = 30,
         include_superseded: bool = False,
     ) -> list[dict[str, Any]]:
-        if self.table.count_rows() == 0:
+        if self.table.count_rows() == 0 or getattr(self.embedder, "is_lexical_only", False):
             return []
-        qvec = self.embedder.embed_texts([query])[0]
+        if not self.has_embedded_rows():
+            return []
+        qvec = _embed_query_with_ruler(self.embedder, query)
+        if not qvec:
+            return []
         q = self.table.search(qvec, vector_column_name="dense_vec").metric("cosine")
+        where_parts = ["embedding_status IN ('READY', 'EMBEDDED')"]
         if not include_superseded:
-            q = q.where("status = 'ACTIVE'", prefilter=True)
-        results: list[dict[str, Any]] = q.limit(limit).to_list()
+            where_parts.append("status = 'ACTIVE'")
+        q = q.where(" AND ".join(where_parts), prefilter=True)
+        results: list[dict[str, Any]] = q.limit(max(1, int(limit))).to_list()
         for r in results:
             dist = float(r.get("_distance", 1.0))
             r["dense_score"] = max(0.0, 1.0 - dist)
         return results
+
+    def bm25_search(
+        self,
+        query_terms: Sequence[str] | str,
+        *,
+        crumb_boost: float = 0.5,
+        limit: int = 40,
+        include_superseded: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Dual-field LanceDB Tantivy Jieba BM25 search over `bm25_body` + `bm25_crumb` (`MultiMatchQuery`)."""
+        if self.table.count_rows() == 0 or int(limit) <= 0:
+            return []
+        if isinstance(query_terms, str):
+            terms = [t.strip() for t in query_terms.split() if t.strip()]
+        else:
+            terms = [str(t).strip() for t in query_terms if str(t).strip()]
+        if not terms:
+            return []
+
+        query_str = " ".join(terms)
+        where_expr = None if include_superseded else "status = 'ACTIVE'"
+        models_dir = self._get_models_dir()
+        indexed_cols = self._indexed_fts_columns()
+        boosts = {
+            "bm25_body": float(DEFAULT_BM25_BOOSTS.get("bm25_body", 1.0)),
+            "bm25_crumb": float(crumb_boost),
+        }
+
+        if not set(BM25_COLUMNS).issubset(indexed_cols):
+            # Read-only handle cannot build index; if writable, self-heal once
+            if type(self) is LanceProbeIndex:
+                with self._get_lock():
+                    self._ensure_fts_and_optimize_locked()
+                indexed_cols = self._indexed_fts_columns()
+            if not set(BM25_COLUMNS).issubset(indexed_cols):
+                if "text_clean" in indexed_cols:
+                    with _scoped_lance_models_env(models_dir):
+                        q = self.table.search(query_str, query_type="fts", fts_columns="text_clean")
+                        if where_expr:
+                            q = q.where(where_expr, prefilter=True)
+                        return q.limit(int(limit)).to_list()
+                if require_real_engines():
+                    raise RuntimeError("LanceDB Tantivy FTS index missing on bm25_body/bm25_crumb")
+                return []
+
+        active_cols = [(c, boosts[c]) for c in BM25_COLUMNS if boosts.get(c, 0.0) > 0.0]
+        try:
+            from lancedb.query import FullTextOperator, MultiMatchQuery
+
+            mmq = MultiMatchQuery(
+                query_str,
+                columns=[c for c, _ in active_cols],
+                boosts=[w for _, w in active_cols],
+                operator=FullTextOperator.OR,
+            )
+            with _scoped_lance_models_env(models_dir):
+                q = self.table.search(mmq, query_type="fts")
+                if where_expr:
+                    q = q.where(where_expr, prefilter=True)
+                return q.limit(int(limit)).to_list()
+        except Exception:
+            if require_real_engines():
+                raise
+            # Deterministic per-column FTS RRF fallback
+            per_limit = max(int(limit) * 2, 40)
+            rrf_scores: dict[str, float] = {}
+            rows_by_id: dict[str, dict[str, Any]] = {}
+            with _scoped_lance_models_env(models_dir):
+                for col, weight in active_cols:
+                    q = self.table.search(query_str, query_type="fts", fts_columns=col)
+                    if where_expr:
+                        q = q.where(where_expr, prefilter=True)
+                    for rk, row in enumerate(q.limit(per_limit).to_list(), start=1):
+                        cid = str(row.get("chunk_id") or "")
+                        if not cid:
+                            continue
+                        rows_by_id.setdefault(cid, dict(row))
+                        rrf_scores[cid] = rrf_scores.get(cid, 0.0) + weight / (60.0 + rk)
+            ordered = sorted(rrf_scores, key=lambda cid: -rrf_scores[cid])[: int(limit)]
+            out: list[dict[str, Any]] = []
+            for cid in ordered:
+                r = rows_by_id[cid]
+                r["_score"] = rrf_scores[cid]
+                out.append(r)
+            return out

@@ -1,15 +1,18 @@
 # SPDX-License-Identifier: MIT
-"""SQLite WAL permanent knowledge store (kb_store.db) strictly adhering to schema_kb.sql."""
+"""SQLite WAL permanent knowledge store (`kb_store.db`) persisting all `schema_kb.sql` + `omega-ir v1.2` tables."""
 
 from __future__ import annotations
 
 import json
 import pathlib
+import re
 import sqlite3
 import threading
 import time
 import uuid
 from typing import Any
+
+from omega_ir import CanonicalIRBatch, IngestHandoffEnvelope
 
 from contracts.py.enums import DocRole, ValidityStatus
 from contracts.py.models import (
@@ -19,18 +22,74 @@ from contracts.py.models import (
     SearchProbeChunk,
 )
 
+from .extractors import RawTableGrid
 from .hashing import compute_card_meta_hash, split_std_family_safe
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 _SCHEMA_KB_PATH = _REPO_ROOT / "contracts" / "sql" / "schema_kb.sql"
 
+_METRIC_SPAN_RE = re.compile(
+    r"(?P<op>不应小于|不得小于|不小于|不应低于|不得低于|不低于|不应大于|不得大于|不大于|不应超过|不得超过|不超过|大于|小于|≥|≤|>=|<=|>|<|=)\s*"
+    r"(?P<val>-?\d+(?:\.\d+)?)\s*"
+    r"(?P<unit>mg/m³|mg/m3|ug/m³|μg/m³|m³/h|m3/h|m/s|MPa|kPa|Pa|bar|ppm|ppb|%|℃|°C|°F|cfm|fpm|ft|mm|cm|km|m|kg|mg|g|L|mL|h|min|s)\b",
+    re.IGNORECASE,
+)
+_OP_NORM_MAP: dict[str, str] = {
+    "不应小于": ">=",
+    "不得小于": ">=",
+    "不小于": ">=",
+    "不应低于": ">=",
+    "不得低于": ">=",
+    "不低于": ">=",
+    "≥": ">=",
+    ">=": ">=",
+    "大于": ">",
+    ">": ">",
+    "不应大于": "<=",
+    "不得大于": "<=",
+    "不大于": "<=",
+    "不应超过": "<=",
+    "不得超过": "<=",
+    "不超过": "<=",
+    "≤": "<=",
+    "<=": "<=",
+    "小于": "<",
+    "<": "<",
+    "=": "=",
+}
+
+
+def _extract_fallback_metrics_from_cards(
+    doc_id: str,
+    cards: list[CanonicalClauseCard],
+) -> list[dict[str, Any]]:
+    extracted: list[dict[str, Any]] = []
+    seq = 0
+    for card in cards:
+        for m in _METRIC_SPAN_RE.finditer(card.body_text):
+            seq += 1
+            raw_op = m.group("op")
+            extracted.append(
+                {
+                    "metric_id": f"{doc_id}::metric_{seq:05d}",
+                    "owner_clause_id": card.clause_id,
+                    "raw_span": m.group(0),
+                    "operator": _OP_NORM_MAP.get(raw_op, raw_op),
+                    "numeric_value": float(m.group("val")),
+                    "unit": m.group("unit"),
+                    "extensions": {},
+                }
+            )
+    return extracted
+
 
 class SqliteKbStore:
-    """Transactional SQLite WAL store for documents, canonical cards, probes, alerts, and notes."""
+    """Transactional SQLite WAL store for documents, canonical cards, probes, 9 omega-ir tables, alerts, & notes."""
 
     def __init__(self, db_path: pathlib.Path | str) -> None:
         self.db_path = pathlib.Path(db_path)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        if str(self.db_path) != ":memory:":
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self.conn = sqlite3.connect(str(self.db_path), timeout=15.0, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
@@ -142,6 +201,10 @@ class SqliteKbStore:
         alerts: list[OcrAnomalyItem] | None = None,
         citations: list[dict[str, Any]] | None = None,
         artifacts: list[dict[str, Any]] | None = None,
+        canonical_batch: CanonicalIRBatch | None = None,
+        handoff_envelope: IngestHandoffEnvelope | None = None,
+        raw_tables: list[RawTableGrid] | None = None,
+        total_pages: int = 1,
         job_id: str | None = None,
     ) -> None:
         if doc.doc_role == DocRole.CORP_ACTIVE_RULE and not doc.enterprise_id:
@@ -149,6 +212,37 @@ class SqliteKbStore:
 
         now_ts = int(time.time())
         std_family, std_year = split_std_family_safe(doc.std_code_raw or doc.norm_std_code)
+
+        card_id_set = {c.clause_id for c in cards}
+        card_by_path = {c.clause_path: c.clause_id for c in cards}
+        card_by_page: dict[int, str] = {}
+        for c in cards:
+            pg = int(c.locator.get("page", 1))
+            card_by_page.setdefault(pg, c.clause_id)
+
+        upstream_cid_to_card_cid: dict[str, str] = {}
+        if canonical_batch is not None:
+            for u_cl in canonical_batch.clauses:
+                if u_cl.clause_id in card_id_set:
+                    upstream_cid_to_card_cid[u_cl.clause_id] = u_cl.clause_id
+                elif u_cl.clause_path in card_by_path:
+                    upstream_cid_to_card_cid[u_cl.clause_id] = card_by_path[u_cl.clause_path]
+                else:
+                    u_pg = int((u_cl.locator or {}).get("page", 1))
+                    if u_pg in card_by_page:
+                        upstream_cid_to_card_cid[u_cl.clause_id] = card_by_page[u_pg]
+
+        def _remap_owner_cid(raw_owner: str | None, fallback_page: int = 1) -> str | None:
+            if not raw_owner:
+                return card_by_page.get(fallback_page)
+            if raw_owner in card_id_set:
+                return raw_owner
+            if raw_owner in upstream_cid_to_card_cid:
+                return upstream_cid_to_card_cid[raw_owner]
+            tail = raw_owner.split("::", 1)[-1]
+            if tail in card_by_path:
+                return card_by_path[tail]
+            return card_by_page.get(fallback_page)
 
         with self.lock, self.conn:
             # Detect version replacement of an existing standard family/doc & flag bookmark notes
@@ -167,12 +261,25 @@ class SqliteKbStore:
                     hint=f"关联法源《{doc.title}》已更新/换版（{doc.version_tag}）",
                 )
 
-            # Purge old FTS entries for doc_id before replace
+            # Purge dependent rows for doc_id before replace
+            self.conn.execute(
+                "DELETE FROM citations WHERE src_clause_id IN (SELECT clause_id FROM clauses WHERE doc_id = ?)",
+                (doc.doc_id,),
+            )
+            self.conn.execute(
+                "DELETE FROM jtms_rev_adj WHERE downstream_clause_id IN (SELECT clause_id FROM clauses WHERE doc_id = ?)",
+                (doc.doc_id,),
+            )
             self.conn.execute("DELETE FROM clauses_fts_trigram WHERE doc_id = ?", (doc.doc_id,))
             self.conn.execute("DELETE FROM probes_fts_trigram WHERE doc_id = ?", (doc.doc_id,))
-            self.conn.execute("DELETE FROM clauses WHERE doc_id = ?", (doc.doc_id,))
+            self.conn.execute("DELETE FROM table_cells WHERE doc_id = ?", (doc.doc_id,))
+            self.conn.execute("DELETE FROM table_assets WHERE doc_id = ?", (doc.doc_id,))
+            self.conn.execute("DELETE FROM metrics WHERE doc_id = ?", (doc.doc_id,))
+            self.conn.execute("DELETE FROM page_manifests WHERE doc_id = ?", (doc.doc_id,))
+            self.conn.execute("DELETE FROM handoff_manifests WHERE doc_id = ?", (doc.doc_id,))
             self.conn.execute("DELETE FROM quality_alerts WHERE doc_id = ?", (doc.doc_id,))
             self.conn.execute("DELETE FROM artifacts WHERE doc_id = ?", (doc.doc_id,))
+            self.conn.execute("DELETE FROM clauses WHERE doc_id = ?", (doc.doc_id,))
 
             self.conn.execute(
                 "INSERT OR REPLACE INTO documents (doc_id, corpus_layer, norm_std_code, title, version_tag, "
@@ -181,13 +288,31 @@ class SqliteKbStore:
                 "authority_tier, language, region_code, source_file_path, ocr_quality_score, ingest_quality_flag, is_enabled) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
-                    doc.doc_id, doc.corpus_layer, doc.norm_std_code, doc.title, doc.version_tag,
-                    doc.status, doc.effective_from, doc.effective_to, doc.file_sha256, doc.source_tier,
-                    None, now_ts, json.dumps(doc.extensions, ensure_ascii=False), doc.std_code_raw,
-                    doc.doc_role.value, doc.enterprise_id, doc.genre_adapter.value,
-                    json.dumps(doc.doc_subject_meta, ensure_ascii=False), doc.authority_tier.value,
-                    doc.language, doc.region_code, doc.source_file_path, doc.ocr_quality_score,
-                    doc.ingest_quality_flag.value, int(bool(doc.is_enabled)),
+                    doc.doc_id,
+                    doc.corpus_layer,
+                    doc.norm_std_code,
+                    doc.title,
+                    doc.version_tag,
+                    doc.status,
+                    doc.effective_from,
+                    doc.effective_to,
+                    doc.file_sha256,
+                    doc.source_tier,
+                    None,
+                    now_ts,
+                    json.dumps(doc.extensions, ensure_ascii=False),
+                    doc.std_code_raw,
+                    doc.doc_role.value,
+                    doc.enterprise_id,
+                    doc.genre_adapter.value,
+                    json.dumps(doc.doc_subject_meta, ensure_ascii=False),
+                    doc.authority_tier.value,
+                    doc.language,
+                    doc.region_code,
+                    doc.source_file_path,
+                    doc.ocr_quality_score,
+                    doc.ingest_quality_flag.value,
+                    int(bool(doc.is_enabled)),
                 ),
             )
             self.conn.execute(
@@ -211,59 +336,436 @@ class SqliteKbStore:
                     "effective_from, effective_to, replaced_by_anchor_uri, status_note, explanation_text, meta_hash, is_muted) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
-                        c.clause_id, c.doc_id, c.anchor_uri, c.clause_path, c.parent_clause_id, c.title,
-                        c.body_text, int(c.deontic_level), int(bool(c.is_mandatory_bold)), c.locator_type,
-                        json.dumps(c.locator, ensure_ascii=False), c.normative_digest, c.verification_state,
-                        c.node_kind, c.rich_content, json.dumps(c.extensions, ensure_ascii=False),
-                        c.chapter_crumb, c.validity_status.value, int(c.effective_from), int(c.effective_to),
-                        c.replaced_by_anchor_uri, c.status_note, c.explanation_text, m_hash, int(bool(c.is_muted)),
+                        c.clause_id,
+                        c.doc_id,
+                        c.anchor_uri,
+                        c.clause_path,
+                        c.parent_clause_id,
+                        c.title,
+                        c.body_text,
+                        int(c.deontic_level),
+                        int(bool(c.is_mandatory_bold)),
+                        c.locator_type,
+                        json.dumps(c.locator, ensure_ascii=False),
+                        c.normative_digest,
+                        c.verification_state,
+                        c.node_kind,
+                        c.rich_content,
+                        json.dumps(c.extensions, ensure_ascii=False),
+                        c.chapter_crumb,
+                        c.validity_status.value,
+                        int(c.effective_from),
+                        int(c.effective_to),
+                        c.replaced_by_anchor_uri,
+                        c.status_note,
+                        c.explanation_text,
+                        m_hash,
+                        int(bool(c.is_muted)),
                     ),
                 )
                 self.conn.execute(
                     "INSERT INTO clauses_fts_trigram (clause_id, doc_id, norm_std_code, clause_path, title, context_text) "
                     "VALUES (?, ?, ?, ?, ?, ?)",
-                    (c.clause_id, c.doc_id, c.norm_std_code, c.clause_path, c.title or "", f"{c.chapter_crumb} {c.body_text}"),
+                    (
+                        c.clause_id,
+                        c.doc_id,
+                        c.norm_std_code,
+                        c.clause_path,
+                        c.title or "",
+                        f"{c.chapter_crumb} {c.body_text}",
+                    ),
                 )
 
             self._insert_probes_in_tx(probes)
 
-            for cit in citations or []:
+            # 1) `citations` (adapter citations + upstream `canonical_batch.citations`)
+            all_citations = list(citations or [])
+            if canonical_batch is not None:
+                for edge in canonical_batch.citations:
+                    mapped_src = _remap_owner_cid(edge.src_clause_id)
+                    if mapped_src:
+                        all_citations.append(
+                            {
+                                "src_clause_id": mapped_src,
+                                "dst_norm_code": edge.dst_norm_code,
+                                "dst_clause_path": edge.dst_clause_path,
+                                "edge_type": edge.edge_type,
+                                "extensions": edge.extensions,
+                            }
+                        )
+            for cit in all_citations:
                 self.conn.execute(
                     "INSERT OR REPLACE INTO citations (src_clause_id, dst_norm_code, dst_clause_path, edge_type, extensions_json) "
                     "VALUES (?, ?, ?, ?, ?)",
                     (
-                        cit["src_clause_id"], cit["dst_norm_code"], str(cit.get("dst_clause_path") or ""),
-                        cit.get("edge_type", "CROSS_REF"), json.dumps(cit.get("extensions", {}), ensure_ascii=False),
+                        cit["src_clause_id"],
+                        cit["dst_norm_code"],
+                        str(cit.get("dst_clause_path") or ""),
+                        cit.get("edge_type", "CROSS_REF"),
+                        json.dumps(cit.get("extensions", {}), ensure_ascii=False),
                     ),
                 )
 
+            # 2) `jtms_rev_adj`
+            if canonical_batch is not None:
+                for dep in canonical_batch.jtms_edges:
+                    mapped_down = _remap_owner_cid(dep.downstream_clause_id) or dep.downstream_clause_id
+                    self.conn.execute(
+                        "INSERT OR REPLACE INTO jtms_rev_adj "
+                        "(upstream_norm_code, upstream_clause_path, downstream_clause_id, invalidation_state) "
+                        "VALUES (?, ?, ?, ?)",
+                        (
+                            dep.upstream_norm_code,
+                            dep.upstream_clause_path,
+                            mapped_down,
+                            dep.invalidation_state,
+                        ),
+                    )
+
+            # 3) `table_assets` & `table_cells`
+            if canonical_batch is not None and canonical_batch.tables:
+                for tb in canonical_batch.tables:
+                    first_pg = int(tb.spanned_pages[0]) if tb.spanned_pages else 1
+                    scoped_tid = tb.table_id if tb.table_id.startswith(f"{doc.doc_id}::") else f"{doc.doc_id}::{tb.table_id}"
+                    owner_cid = _remap_owner_cid(tb.owner_clause_id, fallback_page=first_pg)
+                    self.conn.execute(
+                        "INSERT OR REPLACE INTO table_assets (table_id, doc_id, owner_clause_id, table_number, caption, "
+                        "clause_path, global_conditions_json, spanned_pages_json, page_spans_json, html, "
+                        "footnotes_json, locator_json, extensions_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            scoped_tid,
+                            doc.doc_id,
+                            owner_cid,
+                            tb.table_number,
+                            tb.caption,
+                            tb.clause_path,
+                            json.dumps(tb.global_conditions, ensure_ascii=False),
+                            json.dumps(tb.spanned_pages, ensure_ascii=False),
+                            json.dumps(tb.page_spans, ensure_ascii=False),
+                            tb.html,
+                            json.dumps([fn.model_dump(mode="json") for fn in tb.footnotes], ensure_ascii=False),
+                            json.dumps(tb.locator, ensure_ascii=False),
+                            json.dumps(tb.extensions, ensure_ascii=False),
+                        ),
+                    )
+                    for cell in tb.cells:
+                        self.conn.execute(
+                            "INSERT OR REPLACE INTO table_cells (table_id, doc_id, row_idx, col_idx, row_span, col_span, "
+                            "is_header, col_header_path_json, row_header_path_json, parent_category_path_json, text, "
+                            "footnote_markers_json, embedded_figure_ids_json, confidence_status, page_no, bbox_json, "
+                            "smiles, extensions_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            (
+                                scoped_tid,
+                                doc.doc_id,
+                                int(cell.row_idx),
+                                int(cell.col_idx),
+                                int(cell.row_span),
+                                int(cell.col_span),
+                                1 if cell.is_header else 0,
+                                json.dumps(cell.col_header_path, ensure_ascii=False),
+                                json.dumps(cell.row_header_path, ensure_ascii=False),
+                                json.dumps(cell.parent_category_path, ensure_ascii=False),
+                                cell.text,
+                                json.dumps(cell.footnote_markers, ensure_ascii=False),
+                                json.dumps(cell.embedded_figure_ids, ensure_ascii=False),
+                                cell.confidence_status,
+                                int(cell.page_no),
+                                json.dumps(cell.bbox, ensure_ascii=False),
+                                cell.smiles,
+                                json.dumps(cell.extensions, ensure_ascii=False),
+                            ),
+                        )
+            elif raw_tables:
+                for t_idx, rtb in enumerate(raw_tables):
+                    scoped_tid = (
+                        rtb.table_id
+                        if rtb.table_id.startswith(f"{doc.doc_id}::")
+                        else f"{doc.doc_id}::{rtb.table_id or f'tbl_{t_idx}'}"
+                    )
+                    owner_cid = card_by_path.get(rtb.owner_clause_path) or card_by_page.get(rtb.page_no)
+                    self.conn.execute(
+                        "INSERT OR REPLACE INTO table_assets (table_id, doc_id, owner_clause_id, table_number, caption, "
+                        "clause_path, global_conditions_json, spanned_pages_json, page_spans_json, html, "
+                        "footnotes_json, locator_json, extensions_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            scoped_tid,
+                            doc.doc_id,
+                            owner_cid,
+                            rtb.table_number,
+                            rtb.caption,
+                            f"table/{rtb.table_number or t_idx + 1}",
+                            json.dumps(rtb.global_conditions, ensure_ascii=False),
+                            json.dumps(rtb.spanned_pages or [rtb.page_no], ensure_ascii=False),
+                            "[]",
+                            rtb.to_html(),
+                            json.dumps([{"marker": "", "text": fn, "page_no": rtb.page_no, "bbox": []} for fn in rtb.footnotes], ensure_ascii=False),
+                            json.dumps(rtb.locator or {"page": rtb.page_no, "bbox": rtb.bbox}, ensure_ascii=False),
+                            "{}",
+                        ),
+                    )
+                    for c_i, h_txt in enumerate(rtb.headers):
+                        self.conn.execute(
+                            "INSERT OR REPLACE INTO table_cells (table_id, doc_id, row_idx, col_idx, is_header, "
+                            "col_header_path_json, text, page_no) VALUES (?, ?, 0, ?, 1, ?, ?, ?)",
+                            (scoped_tid, doc.doc_id, c_i, json.dumps([h_txt], ensure_ascii=False), h_txt, rtb.page_no),
+                        )
+                    for r_i, row_vals in enumerate(rtb.rows, start=1):
+                        for c_i, val_txt in enumerate(row_vals):
+                            hdr_p = [rtb.headers[c_i]] if c_i < len(rtb.headers) and rtb.headers[c_i] else []
+                            self.conn.execute(
+                                "INSERT OR REPLACE INTO table_cells (table_id, doc_id, row_idx, col_idx, is_header, "
+                                "col_header_path_json, text, page_no) VALUES (?, ?, ?, ?, 0, ?, ?, ?)",
+                                (scoped_tid, doc.doc_id, r_i, c_i, json.dumps(hdr_p, ensure_ascii=False), str(val_txt), rtb.page_no),
+                            )
+
+            # 4) `metrics`
+            if canonical_batch is not None and canonical_batch.metrics:
+                for m_idx, m in enumerate(canonical_batch.metrics):
+                    ext_mid = m.extensions.get("metric_id") if isinstance(m.extensions, dict) else None
+                    mid = str(ext_mid).strip() if ext_mid and str(ext_mid).strip() else f"{doc.doc_id}::metric_{m_idx:05d}"
+                    if not mid.startswith(f"{doc.doc_id}::"):
+                        mid = f"{doc.doc_id}::{mid}"
+                    owner_cid = _remap_owner_cid(m.owner_clause_id)
+                    self.conn.execute(
+                        "INSERT OR REPLACE INTO metrics (metric_id, doc_id, owner_clause_id, raw_span, operator, "
+                        "numeric_value, unit, extensions_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            mid,
+                            doc.doc_id,
+                            owner_cid,
+                            m.raw_span,
+                            m.operator,
+                            float(m.numeric_value),
+                            m.unit,
+                            json.dumps(m.extensions, ensure_ascii=False),
+                        ),
+                    )
+            else:
+                for fm in _extract_fallback_metrics_from_cards(doc.doc_id, cards):
+                    self.conn.execute(
+                        "INSERT OR REPLACE INTO metrics (metric_id, doc_id, owner_clause_id, raw_span, operator, "
+                        "numeric_value, unit, extensions_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            fm["metric_id"],
+                            doc.doc_id,
+                            fm["owner_clause_id"],
+                            fm["raw_span"],
+                            fm["operator"],
+                            float(fm["numeric_value"]),
+                            fm["unit"],
+                            json.dumps(fm["extensions"], ensure_ascii=False),
+                        ),
+                    )
+
+            # 5) `page_manifests`
+            if canonical_batch is not None and canonical_batch.pages:
+                for pm in canonical_batch.pages:
+                    self.conn.execute(
+                        "INSERT OR REPLACE INTO page_manifests (doc_id, page_no, width_pt, height_pt, rotation_deg, "
+                        "deskew_angle_deg, parse_mode, garble_ratio_before, garble_ratio_after, seal_detected, "
+                        "page_image_rel_path, purified_image_rel_path, visual_embeddings_ref, extensions_json) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            doc.doc_id,
+                            int(pm.page_no),
+                            pm.width_pt,
+                            pm.height_pt,
+                            int(pm.rotation_deg),
+                            float(pm.deskew_angle_deg),
+                            pm.parse_mode,
+                            float(pm.garble_ratio_before),
+                            float(pm.garble_ratio_after),
+                            1 if pm.seal_detected else 0,
+                            pm.page_image_rel_path,
+                            pm.purified_image_rel_path,
+                            pm.visual_embeddings_ref,
+                            json.dumps(pm.extensions, ensure_ascii=False),
+                        ),
+                    )
+            else:
+                eff_pages = max(1, int(total_pages))
+                for p_i in range(1, eff_pages + 1):
+                    self.conn.execute(
+                        "INSERT OR REPLACE INTO page_manifests (doc_id, page_no, parse_mode) VALUES (?, ?, 'NATIVE_DIGITAL')",
+                        (doc.doc_id, p_i),
+                    )
+
+            # 6) `handoff_manifests`
+            if canonical_batch is not None and canonical_batch.handoff_manifest is not None:
+                hm = canonical_batch.handoff_manifest
+                hid = hm.handoff_id if hm.handoff_id.startswith(f"{doc.doc_id}::") else f"{doc.doc_id}::{hm.handoff_id}"
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO handoff_manifests (handoff_id, doc_id, schema_version, producer_name, "
+                    "producer_version, capabilities_json, telemetry_json, retrieval_hints_json, extensions_json, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        hid,
+                        doc.doc_id,
+                        hm.schema_version,
+                        hm.producer_name,
+                        hm.producer_version,
+                        json.dumps(hm.capabilities, ensure_ascii=False),
+                        json.dumps(hm.telemetry, ensure_ascii=False),
+                        json.dumps(hm.retrieval_hints, ensure_ascii=False),
+                        json.dumps(hm.extensions, ensure_ascii=False),
+                        int(hm.created_at or now_ts),
+                    ),
+                )
+            elif handoff_envelope is not None:
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO handoff_manifests (handoff_id, doc_id, schema_version, producer_name, "
+                    "producer_version, capabilities_json, telemetry_json, retrieval_hints_json, extensions_json, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        f"{doc.doc_id}::{handoff_envelope.handoff_id}",
+                        doc.doc_id,
+                        handoff_envelope.schema_version,
+                        handoff_envelope.producer.name,
+                        handoff_envelope.producer.version,
+                        json.dumps(handoff_envelope.producer.capabilities, ensure_ascii=False),
+                        json.dumps(handoff_envelope.telemetry, ensure_ascii=False),
+                        json.dumps(handoff_envelope.retrieval_hints.model_dump(mode="json"), ensure_ascii=False),
+                        json.dumps(handoff_envelope.extensions, ensure_ascii=False),
+                        now_ts,
+                    ),
+                )
+            else:
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO handoff_manifests (handoff_id, doc_id, schema_version, producer_name, "
+                    "producer_version, capabilities_json, telemetry_json, retrieval_hints_json, extensions_json, created_at) "
+                    "VALUES (?, ?, '1.2', 'rag8-track-a', '2.2.0', ?, '{}', '{}', '{}', ?)",
+                    (
+                        f"{doc.doc_id}::hoff_native",
+                        doc.doc_id,
+                        json.dumps(["clauses", "probes", doc.genre_adapter.value], ensure_ascii=False),
+                        now_ts,
+                    ),
+                )
+
+            # 7) `artifacts` (merge adapter artifacts + upstream `canonical_batch.artifacts`)
+            merged_artifacts: dict[str, dict[str, Any]] = {}
             for art in artifacts or []:
+                merged_artifacts[str(art["artifact_id"])] = art
+            if canonical_batch is not None:
+                seen_rel_kinds = {
+                    (str(a.get("rel_path") or ""), str(a.get("artifact_kind") or ""))
+                    for a in merged_artifacts.values()
+                    if a.get("rel_path")
+                }
+                for u_art in canonical_batch.artifacts:
+                    rel_str = str(u_art.rel_path or "")
+                    norm_kind = "figure" if u_art.artifact_kind == "figure_crop" else u_art.artifact_kind
+                    if rel_str and ((rel_str, norm_kind) in seen_rel_kinds or (rel_str, "figure") in seen_rel_kinds):
+                        continue
+                    aid = (
+                        u_art.artifact_id
+                        if u_art.artifact_id.startswith(f"{doc.doc_id}::")
+                        else f"{doc.doc_id}::{u_art.artifact_id}"
+                    )
+                    if aid in merged_artifacts:
+                        continue
+                    pg = int(u_art.page_no or 1)
+                    merged_artifacts[aid] = {
+                        "artifact_id": aid,
+                        "owner_clause_id": _remap_owner_cid(u_art.owner_clause_id, fallback_page=pg),
+                        "artifact_kind": norm_kind,
+                        "rel_path": rel_str,
+                        "media_type": u_art.media_type or "application/octet-stream",
+                        "sha256": u_art.sha256 or "",
+                        "page_no": pg,
+                        "locator": u_art.locator or {"page": pg},
+                        "metadata": u_art.metadata or {},
+                    }
+
+            for art in merged_artifacts.values():
                 self.conn.execute(
                     "INSERT OR REPLACE INTO artifacts (artifact_id, doc_id, owner_clause_id, artifact_kind, "
                     "rel_path, media_type, sha256, page_no, locator_json, metadata_json, created_at) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
-                        art["artifact_id"], doc.doc_id, art.get("owner_clause_id"), art.get("artifact_kind", "figure"),
-                        art.get("rel_path", ""), art.get("media_type", "image/png"), art.get("sha256", ""),
-                        int(art.get("page_no", 1)), json.dumps(art.get("locator", {}), ensure_ascii=False),
-                        json.dumps(art.get("metadata", {}), ensure_ascii=False), now_ts,
+                        art["artifact_id"],
+                        doc.doc_id,
+                        art.get("owner_clause_id"),
+                        art.get("artifact_kind", "figure"),
+                        art.get("rel_path", ""),
+                        art.get("media_type", "image/png"),
+                        art.get("sha256", ""),
+                        int(art.get("page_no", 1)),
+                        json.dumps(art.get("locator", {}), ensure_ascii=False),
+                        json.dumps(art.get("metadata", {}), ensure_ascii=False),
+                        now_ts,
                     ),
                 )
 
+            # 8) `quality_alerts`
             for al in alerts or []:
+                mapped_owner = _remap_owner_cid(al.owner_clause_id, fallback_page=al.page_no)
                 self.conn.execute(
                     "INSERT OR REPLACE INTO quality_alerts (alert_id, doc_id, owner_clause_id, owner_table_id, "
                     "reason, suspect_text, confidence_score, page_no, bbox_json, raw_crop_image_rel_path, "
                     "extensions_json, job_id, severity_score, diagnostic_detail, review_status, created_at) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
-                        al.alert_id, doc.doc_id, al.owner_clause_id, al.owner_table_id, al.reason,
-                        al.suspect_text, float(al.confidence_score), int(al.page_no),
-                        json.dumps(al.bbox, ensure_ascii=False), al.raw_crop_image_rel_path,
-                        json.dumps(al.extensions, ensure_ascii=False), job_id, float(al.severity_score),
-                        al.diagnostic_detail, al.review_status, now_ts,
+                        al.alert_id,
+                        doc.doc_id,
+                        mapped_owner,
+                        al.owner_table_id,
+                        al.reason,
+                        al.suspect_text,
+                        float(al.confidence_score),
+                        int(al.page_no),
+                        json.dumps(al.bbox, ensure_ascii=False),
+                        al.raw_crop_image_rel_path,
+                        json.dumps(al.extensions, ensure_ascii=False),
+                        job_id,
+                        float(al.severity_score),
+                        al.diagnostic_detail,
+                        al.review_status,
+                        now_ts,
                     ),
                 )
+
+    def record_outbox_and_watermark(
+        self,
+        *,
+        op_type: str,
+        payload: dict[str, Any],
+        lance_version: int,
+        probes: list[SearchProbeChunk] | None = None,
+        status: str = "COMMITTED",
+    ) -> str:
+        """Persist `index_outbox` MVCC record, advance `sync_watermark`, and sync probe embedding status."""
+        batch_id = f"outbox_{uuid.uuid4().hex[:12]}"
+        now_ts = int(time.time())
+        with self.lock, self.conn:
+            self.conn.execute(
+                "INSERT INTO index_outbox (batch_id, op_type, payload_json, status, target_lance_version, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    batch_id,
+                    op_type,
+                    json.dumps(payload, ensure_ascii=False),
+                    status,
+                    int(lance_version),
+                    now_ts,
+                ),
+            )
+            if status == "COMMITTED" and int(lance_version) >= 0:
+                self.conn.execute(
+                    "INSERT INTO sync_watermark (singleton_id, committed_lance_version, updated_at) "
+                    "VALUES (1, ?, ?) "
+                    "ON CONFLICT(singleton_id) DO UPDATE SET "
+                    "committed_lance_version = excluded.committed_lance_version, "
+                    "updated_at = excluded.updated_at",
+                    (int(lance_version), now_ts),
+                )
+            if probes:
+                for p in probes:
+                    self.conn.execute(
+                        "UPDATE search_probes SET embedding_status = ?, embedding_model = ? WHERE chunk_id = ?",
+                        (p.embedding_status, p.embedding_model, p.chunk_id),
+                    )
+        return batch_id
 
     def _insert_probes_in_tx(self, probes: list[SearchProbeChunk]) -> None:
         for p in probes:
@@ -274,11 +776,29 @@ class SqliteKbStore:
                 "text_clean, bm25_body, bm25_crumb, normative_digest, embedding_status, embedding_model) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
-                    p.chunk_id, p.clause_id, p.parent_chunk_id, p.chunk_kind, p.doc_id, p.corpus_layer,
-                    p.norm_std_code, p.std_family, p.version_tag, p.clause_path, p.anchor_uri,
-                    int(p.effective_from), int(p.effective_to), p.status, int(bool(p.is_mandatory_bold)),
-                    int(p.deontic_level), p.verification_state, p.text_clean, p.bm25_body or p.text_clean,
-                    p.bm25_crumb, p.normative_digest, p.embedding_status, p.embedding_model,
+                    p.chunk_id,
+                    p.clause_id,
+                    p.parent_chunk_id,
+                    p.chunk_kind,
+                    p.doc_id,
+                    p.corpus_layer,
+                    p.norm_std_code,
+                    p.std_family,
+                    p.version_tag,
+                    p.clause_path,
+                    p.anchor_uri,
+                    int(p.effective_from),
+                    int(p.effective_to),
+                    p.status,
+                    int(bool(p.is_mandatory_bold)),
+                    int(p.deontic_level),
+                    p.verification_state,
+                    p.text_clean,
+                    p.bm25_body or p.text_clean,
+                    p.bm25_crumb,
+                    p.normative_digest,
+                    p.embedding_status,
+                    p.embedding_model,
                 ),
             )
             self.conn.execute(
@@ -383,6 +903,14 @@ class SqliteKbStore:
                 )
                 if doc_row["enterprise_id"] is not None or doc_row["doc_role"] == "CORP_ACTIVE_RULE":
                     self.conn.execute("DELETE FROM override_ops WHERE doc_id = ?", (doc_id,))
+                self.conn.execute(
+                    "DELETE FROM citations WHERE src_clause_id IN (SELECT clause_id FROM clauses WHERE doc_id = ?)",
+                    (doc_id,),
+                )
+                self.conn.execute(
+                    "DELETE FROM jtms_rev_adj WHERE downstream_clause_id IN (SELECT clause_id FROM clauses WHERE doc_id = ?)",
+                    (doc_id,),
+                )
                 self.conn.execute("DELETE FROM clauses_fts_trigram WHERE doc_id = ?", (doc_id,))
                 self.conn.execute("DELETE FROM probes_fts_trigram WHERE doc_id = ?", (doc_id,))
                 self.conn.execute("DELETE FROM documents WHERE doc_id = ?", (doc_id,))
