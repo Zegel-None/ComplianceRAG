@@ -288,28 +288,73 @@ class BatchIngestEngine:
                 except OSError:
                     pass
                 dest.unlink()
-            try:
-                os.link(src_file, dest)
-            except OSError:
-                shutil.copy2(src_file, dest)
+            shutil.copy2(src_file, dest)
             return str(dest)
         except OSError:
             return src_path_str
 
-    def _copy_staged_assets_to_vault(self, asset_dir: pathlib.Path | None, doc_id: str) -> None:
+    def _copy_staged_assets_to_vault(
+        self,
+        asset_dir: pathlib.Path | None,
+        doc_id: str,
+        *,
+        referenced_rel_paths: list[str] | None = None,
+    ) -> None:
         if self.vault_dir is None or asset_dir is None or not asset_dir.is_dir():
             return
-        vault_doc_dir = self.vault_dir / doc_id
+        src_root = asset_dir.resolve()
+        vault_doc_dir = (self.vault_dir / doc_id).resolve()
         vault_doc_dir.mkdir(parents=True, exist_ok=True)
-        if asset_dir.resolve() == vault_doc_dir.resolve():
+        if src_root == vault_doc_dir:
             return
-        for item in asset_dir.rglob("*"):
+
+        _ASSET_SUBDIRS = frozenset({"figures", "alerts", "crops", "artifacts", "images"})
+        _ASSET_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".svg", ".html", ".htm"})
+
+        def _safe_copy_one(src_item: pathlib.Path, rel_path: pathlib.Path) -> None:
+            try:
+                resolved_src = src_item.resolve()
+                if not resolved_src.is_relative_to(src_root) or not resolved_src.is_file():
+                    return
+                dst = (vault_doc_dir / rel_path).resolve()
+                if not dst.is_relative_to(vault_doc_dir):
+                    return
+                if dst.exists():
+                    try:
+                        if os.path.samefile(resolved_src, dst):
+                            return
+                    except OSError:
+                        pass
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(resolved_src, dst)
+            except OSError:
+                return
+
+        # 1) Copy every explicitly referenced relative asset (figures, alerts, artifacts)
+        for raw_rel in referenced_rel_paths or []:
+            cleaned = str(raw_rel or "").strip().replace("\\", "/")
+            if not cleaned:
+                continue
+            rel_p = pathlib.Path(cleaned)
+            if rel_p.is_absolute():
+                continue
+            cand = src_root / rel_p
+            if cand.is_file():
+                _safe_copy_one(cand, rel_p)
+
+        # 2) Copy standard asset subdirectories & visual/reconstruct companions (`result.json`, images, HTML previews)
+        for item in src_root.rglob("*"):
             if not item.is_file():
                 continue
-            rel = item.relative_to(asset_dir)
-            dst = vault_doc_dir / rel
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(item, dst)
+            rel = item.relative_to(src_root)
+            top_part = rel.parts[0].lower() if len(rel.parts) > 1 else ""
+            fname_low = item.name.lower()
+            if (
+                top_part in _ASSET_SUBDIRS
+                or fname_low == "result.json"
+                or item.suffix.lower() in _ASSET_EXTS
+            ):
+                _safe_copy_one(item, rel)
 
     def _ensure_pdf_alert_crops_in_vault(
         self,
@@ -466,8 +511,33 @@ class BatchIngestEngine:
         if region == "CN" and is_international_doc("CN", lang, norm_code):
             region = "INTL"
 
+        referenced_rel_paths: list[str] = []
+        for fg in extracted.figures:
+            if fg.rel_path:
+                referenced_rel_paths.append(fg.rel_path)
+        for al in alerts:
+            if al.raw_crop_image_rel_path:
+                referenced_rel_paths.append(al.raw_crop_image_rel_path)
+        for art in artifacts:
+            rp = str(art.get("rel_path") or "")
+            if rp:
+                referenced_rel_paths.append(rp)
+        if extracted.handoff_envelope is not None:
+            for u_art in extracted.handoff_envelope.artifacts:
+                if u_art.rel_path:
+                    referenced_rel_paths.append(u_art.rel_path)
+            for u_pg in extracted.handoff_envelope.pages:
+                if u_pg.page_image_rel_path:
+                    referenced_rel_paths.append(u_pg.page_image_rel_path)
+                if u_pg.purified_image_rel_path:
+                    referenced_rel_paths.append(u_pg.purified_image_rel_path)
+
         managed_source_path = self._snapshot_to_vault(extracted.file_path, doc_id)
-        self._copy_staged_assets_to_vault(extracted.asset_dir, doc_id)
+        self._copy_staged_assets_to_vault(
+            extracted.asset_dir,
+            doc_id,
+            referenced_rel_paths=referenced_rel_paths,
+        )
         self._ensure_pdf_alert_crops_in_vault(
             doc_id=doc_id,
             pdf_path_str=managed_source_path or extracted.file_path,

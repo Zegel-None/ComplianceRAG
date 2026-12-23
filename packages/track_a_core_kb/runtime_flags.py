@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import ctypes
+import functools
 import os
+import subprocess
 import sys
 from ctypes import wintypes
 from typing import Literal
@@ -19,6 +21,34 @@ JOB_OBJECT_EXTENDED_LIMIT_INFO_CLASS = 9
 def require_real_engines() -> bool:
     """Return True when `RAG8_REQUIRE_REAL_ENGINES=1` enforces zero silent fallback."""
     return os.environ.get("RAG8_REQUIRE_REAL_ENGINES", "0").strip().lower() in ("1", "true", "yes")
+
+
+def force_cpu_only() -> bool:
+    """Return True when `RAG8_FORCE_CPU=1` (or an explicit `cpu_*` retrieval profile) disables CUDA inference."""
+    if os.environ.get("RAG8_FORCE_CPU", "0").strip().lower() in ("1", "true", "yes"):
+        return True
+    prof = os.environ.get("RAG8_RETRIEVAL_PROFILE", "").strip().lower()
+    return prof in ("cpu_lexical", "cpu_dense")
+
+
+@functools.lru_cache(maxsize=1)
+def probe_nvidia_cuda_available() -> tuple[bool, str]:
+    """Detect whether an NVIDIA CUDA GPU is available via `nvidia-smi` (cached once per process)."""
+    try:
+        proc = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+            capture_output=True,
+            timeout=4.0,
+            check=False,
+            creationflags=CREATE_NO_WINDOW_FLAG,
+        )
+    except (FileNotFoundError, OSError, subprocess.SubprocessError):
+        return False, ""
+    if proc.returncode != 0:
+        return False, ""
+    out = proc.stdout.decode("utf-8", errors="replace").strip()
+    first = out.splitlines()[0].strip() if out else ""
+    return (bool(first), first)
 
 
 def get_hardware_profile() -> HardwareProfileName:

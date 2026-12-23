@@ -37,13 +37,18 @@ from rag_retrieval.ranking.query_analysis import (
     analyze_query,
 )
 from rag_retrieval.ranking.rerank import rerank_stage
+from rag_retrieval.ranking.table_units import aggregate_tables
 
 from contracts.py.enums import DocRole, TrackScope, ValidityStatus
 from contracts.py.models import EvidenceClauseHit, SearchKbRequest, SearchKbResponse
 
+from .bridges.gpu_rerank_bridge import (
+    get_managed_gpu_reranker,
+    is_local_gpu_reranker_available,
+)
 from .chemical_aliases import ChemicalAliasResolution, resolve_query_chemical_aliases
 from .hashing import split_std_family_safe
-from .lance_index import LanceProbeIndex
+from .lance_index import LanceProbeIndex, get_embed_backend_device
 from .region import (
     expand_region_ancestors,
     is_international_doc,
@@ -150,6 +155,10 @@ class HybridKbSearchEngine:
             eff_mode = mode_map.get(req.rerank_tier, "fast")
             return replace(base_prof, rerank_mode=eff_mode), TieredQwen3Reranker(base_url=self.rerank_base_url)
 
+        if req.rerank_tier != "none" and override != "cpu_dense" and is_local_gpu_reranker_available():
+            base_prof = PROFILES["gpu_dense"]
+            return replace(base_prof, rerank_mode="fast"), get_managed_gpu_reranker()
+
         base_prof = PROFILES["cpu_dense"] if override in (None, "cpu_dense") else PROFILES[override]
         if not self.rerank_base_url and base_prof.rerank_mode not in ("none", "cpu_heuristic"):
             base_prof = replace(base_prof, rerank_mode="none")
@@ -220,11 +229,15 @@ class HybridKbSearchEngine:
         lex_limit = max(req.top_k * int(profile.lexical_pool_mult), int(profile.lexical_pool_min), 48)
         dense_limit = max(req.top_k * int(profile.dense_pool_mult), int(profile.dense_pool_min), 120)
 
+        sig_top = parse_query_structural_signals(q_stripped)
+        table_nums = [str(tn).strip() for tn in (sig_top.get("table_nums") or []) if str(tn).strip()]
+
         if "exact" in profile.routes:
             exact_hits = self._route_exact(
                 std_codes=std_codes,
                 std_families=ext_std_families,
                 clause_paths=clause_paths,
+                table_nums=table_nums,
                 cas_list=cas_list,
                 include_superseded=req.include_superseded,
                 explicit_repealed_allow=explicit_repealed_allow,
@@ -292,12 +305,13 @@ class HybridKbSearchEngine:
                 abstain_reasons=list(abstain_dec.reasons),
             )
 
-        # 4. Rank-Core v2 weighted RRF / dense_score_peak fusion
+        # 4. Rank-Core v2 weighted RRF / dense_score_peak fusion + table slice aggregation
         exact_short_circuit = bool(
             route_results.get("exact")
             and any(r.get("_exact_clause_hit") for _, r in route_results.get("exact", ()))
         )
         fused_cands = fuse_rrf(route_results, profile, exact_short_circuit=exact_short_circuit)
+        fused_cands = aggregate_tables(fused_cands, profile)
         if not fused_cands:
             return self._build_response(
                 req,
@@ -412,8 +426,13 @@ class HybridKbSearchEngine:
             bypass_abstain=True,
         )
 
-        selected_dom = ranked_dom[: req.top_k]
-        selected_intl = ranked_intl[: req.top_k]
+        has_specific_target = bool(std_codes or ext_std_families or clause_paths or cas_list)
+        selected_dom = self._select_diverse_top_k(
+            ranked_dom, req.top_k, has_specific_target=has_specific_target
+        )
+        selected_intl = self._select_diverse_top_k(
+            ranked_intl, req.top_k, has_specific_target=has_specific_target
+        )
         selected_diff = ranked_diff[: req.top_k]
 
         # 7. Zero-N+1 batched 1-hop evidence assembly
@@ -544,6 +563,72 @@ class HybridKbSearchEngine:
         }
 
     @staticmethod
+    def _select_diverse_top_k(
+        ranked: list[Candidate],
+        top_k: int,
+        *,
+        has_specific_target: bool,
+    ) -> list[Candidate]:
+        """Prevent a single multi-hundred-clause book from monopolizing all `top_k` slots on open topic queries (I-3)."""
+        if has_specific_target or top_k <= 2 or len(ranked) <= top_k:
+            return ranked[:top_k]
+        distinct_docs = {str(c.row.get("doc_id") or "") for c in ranked if c.row.get("doc_id")}
+        if len(distinct_docs) < 3:
+            return ranked[:top_k]
+
+        max_per_doc = 2
+        doc_counts: dict[str, int] = {}
+        selected: list[Candidate] = []
+        overflow: list[Candidate] = []
+        for cand in ranked:
+            did = str(cand.row.get("doc_id") or "")
+            if doc_counts.get(did, 0) < max_per_doc:
+                selected.append(cand)
+                doc_counts[did] = doc_counts.get(did, 0) + 1
+                if len(selected) >= top_k:
+                    return selected
+            else:
+                overflow.append(cand)
+
+        for cand in overflow:
+            selected.append(cand)
+            if len(selected) >= top_k:
+                break
+        return selected
+
+    @staticmethod
+    def _verify_cited_std_in_candidates(
+        analysis: QueryAnalysis,
+        ranked: list[Candidate],
+        catalog_families: frozenset[str],
+    ) -> bool:
+        """Return True when every query std_family absent as a standalone book is cited verbatim inside top candidates."""
+        if not ranked or not analysis.std_families:
+            return False
+        cat_upper = {str(f).strip().upper() for f in catalog_families if str(f).strip()}
+        absent_fams = {
+            str(f).strip().upper()
+            for f in analysis.std_families
+            if str(f).strip() and str(f).strip().upper() not in cat_upper
+        }
+        if not absent_fams:
+            return False
+
+        for cand in ranked[:3]:
+            if cand.rerank_raw is not None and float(cand.rerank_raw) <= 0.0:
+                continue
+            parts = [str(cand.row.get("body_text") or ""), str(cand.row.get("text_clean") or "")]
+            slice_texts = cand.row.get("_slice_texts")
+            if isinstance(slice_texts, dict):
+                parts.extend(str(v) for v in slice_texts.values() if v)
+            surface = "\n".join(p for p in parts if p)
+            _, cited_fams, _, _ = parse_query_identifiers(surface)
+            cited_upper = {cf.strip().upper() for cf in cited_fams if cf.strip()}
+            if absent_fams.issubset(cited_upper):
+                return True
+        return False
+
+    @staticmethod
     def _rank_and_gate_track(
         cands: list[Candidate],
         *,
@@ -603,6 +688,9 @@ class HybridKbSearchEngine:
 
         if not bypass_abstain:
             track_has_dense = bool(dense_used and any(c.dense_cos is not None for c in reranked))
+            cited_rescue = HybridKbSearchEngine._verify_cited_std_in_candidates(
+                analysis, reranked, catalog_families
+            )
             abstain_dec = decide_abstain(
                 analysis,
                 reranked,
@@ -610,6 +698,7 @@ class HybridKbSearchEngine:
                 profile=profile,
                 dense_used=track_has_dense,
                 top_n=5,
+                code_absent_content_verified=cited_rescue,
             )
             if abstain_dec.abstain:
                 return [], True, list(abstain_dec.reasons)
@@ -708,6 +797,7 @@ class HybridKbSearchEngine:
         std_codes: list[str],
         std_families: list[str],
         clause_paths: list[str],
+        table_nums: list[str] | None = None,
         cas_list: list[str],
         include_superseded: bool,
         explicit_repealed_allow: set[str],
@@ -715,6 +805,7 @@ class HybridKbSearchEngine:
         """Exact B-Tree & FTS5 trigram identifier route (zero SQL `LIKE`!)."""
         ordered_cids: list[tuple[str, float, bool]] = []
         seen_cids: dict[str, tuple[float, bool]] = {}
+        eff_table_nums = [t.strip() for t in (table_nums or []) if t.strip()]
 
         def _record(cid: str, sc: float, exact_clause: bool) -> None:
             prev = seen_cids.get(cid)
@@ -724,38 +815,49 @@ class HybridKbSearchEngine:
             else:
                 seen_cids[cid] = (max(prev[0], sc), prev[1] or exact_clause)
 
+        def _row_owns_table_num(clause_path_val: str, body_val: str, tnums: list[str]) -> bool:
+            cp_low = clause_path_val.strip().lower()
+            b_low = body_val.lower()
+            for tn in tnums:
+                tn_low = tn.lower()
+                if cp_low in (f"表{tn_low}", f"表 {tn_low}", f"table/{tn_low}", f"tbl_{tn_low}"):
+                    return True
+                if f"【表 {tn_low}" in b_low or f"【表{tn_low}" in b_low:
+                    return True
+            return False
+
         with self.kb.lock:
             for idx, sc_code in enumerate(std_codes):
                 fam_code = std_families[idx] if idx < len(std_families) else split_std_family_safe(sc_code)[0]
                 upper_bound = _prefix_upper_bound(sc_code)
+                doc_rows = self.kb.conn.execute(
+                    "SELECT c.clause_id, c.clause_path, c.validity_status, c.body_text FROM clauses c "
+                    "JOIN documents d ON c.doc_id = d.doc_id "
+                    "LEFT JOIN document_families f ON d.doc_id = f.doc_id "
+                    "WHERE d.is_enabled = 1 AND c.is_muted = 0 "
+                    "AND (d.norm_std_code = ? OR f.std_family = ? "
+                    "OR (d.norm_std_code >= ? AND d.norm_std_code < ?))",
+                    (sc_code, fam_code, sc_code, upper_bound),
+                ).fetchall()
+                has_active = any(str(r["validity_status"]) == "ACTIVE" for r in doc_rows)
+                if not include_superseded and not has_active:
+                    for r in doc_rows:
+                        explicit_repealed_allow.add(str(r["clause_id"]))
+
                 if clause_paths:
-                    ph = ",".join("?" for _ in clause_paths)
-                    rows = self.kb.conn.execute(
-                        f"SELECT c.clause_id, c.validity_status FROM clauses c "
-                        f"JOIN documents d ON c.doc_id = d.doc_id "
-                        f"LEFT JOIN document_families f ON d.doc_id = f.doc_id "
-                        f"WHERE d.is_enabled = 1 AND c.is_muted = 0 "
-                        f"AND (d.norm_std_code = ? OR f.std_family = ? "
-                        f"OR (d.norm_std_code >= ? AND d.norm_std_code < ?)) "
-                        f"AND c.clause_path IN ({ph})",
-                        (sc_code, fam_code, sc_code, upper_bound, *clause_paths),
-                    ).fetchall()
-                else:
-                    rows = self.kb.conn.execute(
-                        "SELECT c.clause_id, c.validity_status FROM clauses c "
-                        "JOIN documents d ON c.doc_id = d.doc_id "
-                        "LEFT JOIN document_families f ON d.doc_id = f.doc_id "
-                        "WHERE d.is_enabled = 1 AND c.is_muted = 0 "
-                        "AND (d.norm_std_code = ? OR f.std_family = ? "
-                        "OR (d.norm_std_code >= ? AND d.norm_std_code < ?)) LIMIT 30",
-                        (sc_code, fam_code, sc_code, upper_bound),
-                    ).fetchall()
-                has_active = any(str(r["validity_status"]) == "ACTIVE" for r in rows)
-                for r in rows:
-                    cid = str(r["clause_id"])
-                    _record(cid, 1.0 if clause_paths else 0.85, bool(clause_paths))
-                    if not include_superseded and not has_active:
-                        explicit_repealed_allow.add(cid)
+                    cp_set = {cp.strip() for cp in clause_paths if cp.strip()}
+                    for r in doc_rows:
+                        if str(r["clause_path"]).strip() in cp_set:
+                            _record(str(r["clause_id"]), 1.0, True)
+                elif eff_table_nums:
+                    for r in doc_rows:
+                        if _row_owns_table_num(str(r["clause_path"]), str(r["body_text"]), eff_table_nums):
+                            _record(str(r["clause_id"]), 0.98, True)
+                elif len(doc_rows) <= 12:
+                    # Only emit whole-doc exact hits for compact notices/amendments; never flood the top-30
+                    # rerank pool with arbitrary Chapter 1 rows of a multi-hundred-clause standard.
+                    for r in doc_rows:
+                        _record(str(r["clause_id"]), 0.85, False)
 
             if clause_paths and not std_codes:
                 ph = ",".join("?" for _ in clause_paths)
@@ -836,6 +938,8 @@ class HybridKbSearchEngine:
             if not cid:
                 continue
             raw_sc = row.get("_score", row.get("score"))
+            raw_kind = str(row.get("chunk_kind") or "clause")
+            eff_kind = "table_row_slice" if raw_kind == "table_row" else raw_kind
             hits.append(
                 (
                     RouteHit(
@@ -843,7 +947,7 @@ class HybridKbSearchEngine:
                         rank=rank,
                         raw_score=float(raw_sc) if raw_sc is not None else None,
                         chunk_id=str(row.get("chunk_id") or cid),
-                        chunk_kind=str(row.get("chunk_kind") or "clause"),
+                        chunk_kind=eff_kind,
                     ),
                     dict(row),
                 )
@@ -876,16 +980,24 @@ class HybridKbSearchEngine:
             ).fetchall()
             for rank, r in enumerate(rows, start=1):
                 cid = str(r["clause_id"])
+                chk_id = str(r["chunk_id"] or cid)
+                is_sub_probe = "::" in chk_id and not chk_id.endswith("::p0")
+                eff_kind = "table_row_slice" if is_sub_probe else "clause"
                 hits.append(
                     (
                         RouteHit(
                             route="trigram",
                             rank=rank,
                             raw_score=float(-float(r["rk"])),
-                            chunk_id=str(r["chunk_id"] or cid),
-                            chunk_kind="clause",
+                            chunk_id=chk_id,
+                            chunk_kind=eff_kind,
                         ),
-                        {"clause_id": cid, "chunk_id": str(r["chunk_id"]), "text_clean": str(r["text_clean"])},
+                        {
+                            "clause_id": cid,
+                            "chunk_id": chk_id,
+                            "chunk_kind": eff_kind,
+                            "text_clean": str(r["text_clean"]),
+                        },
                     )
                 )
         return hits
@@ -914,6 +1026,8 @@ class HybridKbSearchEngine:
             cos = float(row.get("dense_score", 0.0))
             row_copy = dict(row)
             row_copy["_vector_similarity"] = cos
+            raw_kind = str(row.get("chunk_kind") or "clause")
+            eff_kind = "table_row_slice" if raw_kind == "table_row" else raw_kind
             hits.append(
                 (
                     RouteHit(
@@ -921,7 +1035,7 @@ class HybridKbSearchEngine:
                         rank=rank,
                         raw_score=cos,
                         chunk_id=str(row.get("chunk_id") or cid),
-                        chunk_kind=str(row.get("chunk_kind") or "clause"),
+                        chunk_kind=eff_kind,
                     ),
                     row_copy,
                 )
@@ -976,6 +1090,8 @@ class HybridKbSearchEngine:
                 "region_ancestor_chain": ancestor_chain,
                 "rerank_tier_used": "0.6b" if req.rerank_tier == "auto" else req.rerank_tier,
                 "ranking_profile": ranking_profile,
+                "embed_device": get_embed_backend_device(),
+                "rerank_device": "cuda:0" if (ranking_profile == "gpu_dense" and req.rerank_tier != "none") else "cpu",
                 "abstained": abstained,
                 "abstain_reasons": abstain_reasons,
                 "matched_chemical_aliases": matched_aliases,

@@ -33,10 +33,15 @@ from contracts.py.models import (
 
 from .adapters import AdapterRegistry, build_default_adapter_registry
 from .backup import export_kb_backup_zip, restore_kb_backup_zip
+from .bridges.gpu_rerank_bridge import shutdown_managed_rerank_server
 from .bridges.ocr_worker_bridge import extract_or_reconstruct_page_preview
 from .hotfix import InPlaceHotfixEngine
 from .ingest import BatchIngestEngine, render_pdf_bbox_png_pdfium
-from .lance_index import EmbeddingRulerProtocol, LanceProbeIndex
+from .lance_index import (
+    EmbeddingRulerProtocol,
+    LanceProbeIndex,
+    shutdown_managed_embed_server,
+)
 from .search import HybridKbSearchEngine
 from .sqlite_kb import SqliteKbStore
 
@@ -83,6 +88,8 @@ class CoreKbService:
     def close(self) -> None:
         self._ingest_executor.shutdown(wait=True, cancel_futures=False)
         self.ingestor.close()
+        shutdown_managed_embed_server()
+        shutdown_managed_rerank_server()
         self.kb.close()
 
     # --- CoreKbProtocol primary contract methods ---

@@ -396,6 +396,7 @@ def format_tables_for_card_and_probes(
 
         fn_suffix = f" | 表注: {'; '.join(tb.footnotes)}" if tb.footnotes else ""
         cond_suffix = f" | 条件: {'; '.join(tb.global_conditions)}" if tb.global_conditions else ""
+        row_entries: list[str] = []
         for r in tb.rows:
             if not any(str(v).strip() for v in r):
                 continue
@@ -405,8 +406,32 @@ def format_tables_for_card_and_probes(
                 for i, val in enumerate(r)
                 if str(val).strip()
             )
-            probe_txt = f"{probe_prefix} {tb.caption} | {row_head}: {kv}{cond_suffix}{fn_suffix}".strip()
-            extra_probes.append((probe_kind, probe_txt))
+            row_entries.append(f"{row_head}: {kv}" if row_head else kv)
+
+        if len(row_entries) <= 24:
+            for entry in row_entries:
+                probe_txt = f"{probe_prefix} {tb.caption} | {entry}{cond_suffix}{fn_suffix}".strip()
+                extra_probes.append((probe_kind, probe_txt))
+        else:
+            # Group dense catalog tables (> 24 rows) into bounded multi-row probes (<= 6 rows / <= 750 chars)
+            # preserving 100% of cell values while avoiding redundant prefix explosion.
+            group_buf: list[str] = []
+            group_chars = 0
+            for entry in row_entries:
+                if group_buf and (len(group_buf) >= 6 or group_chars + len(entry) > 750):
+                    joined = " ; ".join(group_buf)
+                    extra_probes.append(
+                        (probe_kind, f"{probe_prefix} {tb.caption} | {joined}{cond_suffix}{fn_suffix}".strip())
+                    )
+                    group_buf = []
+                    group_chars = 0
+                group_buf.append(entry)
+                group_chars += len(entry)
+            if group_buf:
+                joined = " ; ".join(group_buf)
+                extra_probes.append(
+                    (probe_kind, f"{probe_prefix} {tb.caption} | {joined}{cond_suffix}{fn_suffix}".strip())
+                )
         if tb.footnotes:
             extra_probes.append(
                 (probe_kind, f"{probe_prefix} {tb.caption} 表注: {' ; '.join(tb.footnotes)}".strip())

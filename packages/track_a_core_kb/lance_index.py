@@ -41,15 +41,19 @@ from .runtime_flags import (
     CREATE_NO_WINDOW_FLAG,
     bind_process_to_kill_on_close_job,
     close_job_handle,
+    force_cpu_only,
     get_retrieval_profile_override,
     normalize_openai_base_url,
+    probe_nvidia_cuda_available,
     require_real_engines,
 )
 
 LANCE_TABLE_NAME = "rag_chunks"
 DEFAULT_EMBED_DIM = EMBED_DIM  # 1024
 
+_DEFAULT_GPU_LLAMA_SERVER_EXE = pathlib.Path(r"C:\RAG-Bench\models\llama-gpu\llama-server.exe")
 _DEFAULT_LLAMA_SERVER_EXE = pathlib.Path(r"C:\RAG-Bench\models\llama-cpu\llama-server.exe")
+_DEFAULT_TORCH_CUDA_LIB_DIR = pathlib.Path(r"C:\RAG-Bench\.train-venv\Lib\site-packages\torch\lib")
 _DEFAULT_QWEN3_EMBED_GGUF = pathlib.Path(r"C:\RAG-Bench\models\Qwen3-Embedding-0.6B-Q8_0.gguf")
 _DEFAULT_VENDOR_LANCE_MODELS = pathlib.Path(r"C:\RAG-Bench\exp_b2_corpus_ws\vendor\lance_models")
 _FORBIDDEN_HINDSIGHT_PORTS = frozenset({8888, 8082})
@@ -150,19 +154,46 @@ class ManagedLocalLlamaEmbedServer:
         self._proc: subprocess.Popen[bytes] | None = None
         self._job_handle: int | None = None
         self._base_url: str | None = None
+        self._use_gpu: bool = False
         self._last_used_mono: float = 0.0
         self._watchdog_started = False
         self._closed_permanently = False
 
+    @property
+    def is_gpu_mode(self) -> bool:
+        with self._lock:
+            return self._use_gpu
+
+    @property
+    def active_pid(self) -> int | None:
+        with self._lock:
+            if self._proc is not None and self._proc.poll() is None:
+                return int(self._proc.pid)
+            return None
+
     @staticmethod
-    def _resolve_assets() -> tuple[pathlib.Path, pathlib.Path]:
-        exe = pathlib.Path(os.environ.get("RAG8_LLAMA_SERVER_EXE", str(_DEFAULT_LLAMA_SERVER_EXE))).resolve()
+    def _resolve_assets() -> tuple[pathlib.Path, pathlib.Path, bool]:
         gguf = pathlib.Path(os.environ.get("RAG8_EMBED_GGUF_PATH", str(_DEFAULT_QWEN3_EMBED_GGUF))).resolve()
-        if not exe.is_file():
-            raise FileNotFoundError(f"Local llama-server executable not found: {exe}")
         if not gguf.is_file():
             raise FileNotFoundError(f"Local Qwen3-Embedding-0.6B GGUF model not found: {gguf}")
-        return exe, gguf
+
+        has_cuda, _ = probe_nvidia_cuda_available()
+        can_use_gpu = (not force_cpu_only()) and has_cuda
+        explicit_exe = os.environ.get("RAG8_LLAMA_SERVER_EXE", "").strip()
+        if explicit_exe:
+            exe = pathlib.Path(explicit_exe).resolve()
+            if not exe.is_file():
+                raise FileNotFoundError(f"Local llama-server executable not found: {exe}")
+            use_gpu = can_use_gpu and ("llama-cpu" not in str(exe).lower())
+            return exe, gguf, use_gpu
+
+        if can_use_gpu and _DEFAULT_GPU_LLAMA_SERVER_EXE.is_file():
+            return _DEFAULT_GPU_LLAMA_SERVER_EXE.resolve(), gguf, True
+
+        exe = _DEFAULT_LLAMA_SERVER_EXE.resolve()
+        if not exe.is_file():
+            raise FileNotFoundError(f"Local llama-server executable not found: {exe}")
+        return exe, gguf, False
 
     @staticmethod
     def _idle_ttl_sec() -> float:
@@ -179,33 +210,50 @@ class ManagedLocalLlamaEmbedServer:
                 return self._base_url
 
             self._stop_locked()
-            exe, gguf = self._resolve_assets()
+            exe, gguf, use_gpu = self._resolve_assets()
             port = _pick_free_loopback_port()
             base_url = f"http://127.0.0.1:{port}"
 
+            raw_threads = os.environ.get("RAG8_EMBED_THREADS", "").strip()
+            if raw_threads.isdigit() and int(raw_threads) > 0:
+                threads = int(raw_threads)
+            else:
+                cpu_cnt = os.cpu_count() or 8
+                threads = min(20, max(4, (cpu_cnt * 3) // 4))
+
+            cmd = [
+                str(exe),
+                "-m",
+                str(gguf),
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+                "--embedding",
+                "--pooling",
+                "last",
+                "-c",
+                "8192",
+                "-b",
+                "8192",
+                "-ub",
+                "8192",
+                "-t",
+                str(threads),
+            ]
+            env = os.environ.copy()
+            if use_gpu:
+                cmd.extend(["-ngl", "99"])
+                if _DEFAULT_TORCH_CUDA_LIB_DIR.is_dir():
+                    env["PATH"] = f"{_DEFAULT_TORCH_CUDA_LIB_DIR}{os.pathsep}{env.get('PATH', '')}"
+
             proc = subprocess.Popen(
-                [
-                    str(exe),
-                    "-m",
-                    str(gguf),
-                    "--host",
-                    "127.0.0.1",
-                    "--port",
-                    str(port),
-                    "--embedding",
-                    "--pooling",
-                    "last",
-                    "-c",
-                    "8192",
-                    "-b",
-                    "8192",
-                    "-ub",
-                    "8192",
-                ],
+                cmd,
                 cwd=str(exe.parent),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                env=env,
                 creationflags=CREATE_NO_WINDOW_FLAG,
             )
             job_handle: int | None = None
@@ -245,6 +293,7 @@ class ManagedLocalLlamaEmbedServer:
             self._proc = proc
             self._job_handle = job_handle
             self._base_url = base_url
+            self._use_gpu = use_gpu
             self._last_used_mono = time.monotonic()
             self._ensure_watchdog_locked()
             return base_url
@@ -294,6 +343,15 @@ class ManagedLocalLlamaEmbedServer:
 _MANAGED_EMBED_SERVER = ManagedLocalLlamaEmbedServer()
 
 
+def get_embed_backend_device() -> str:
+    """Return `'cuda'` when the managed CUDA `llama-server.exe` is active/configured, else `'cpu'`."""
+    try:
+        _, _, use_gpu = ManagedLocalLlamaEmbedServer._resolve_assets()
+        return "cuda" if use_gpu else "cpu"
+    except FileNotFoundError:
+        return "cpu"
+
+
 def shutdown_managed_embed_server() -> None:
     """Explicitly stop the managed local `llama-server.exe` child process if active."""
     _MANAGED_EMBED_SERVER.shutdown()
@@ -329,6 +387,11 @@ class UnifiedMultilingualEmbedder:
 
         self.model_name = "cpu_lexical_only" if self.is_lexical_only else "qwen3-embedding-0.6b"
         self.call_count = 0
+        self._http_client = httpx.Client(
+            timeout=120.0,
+            trust_env=False,
+            limits=httpx.Limits(max_connections=8, max_keepalive_connections=8, keepalive_expiry=120.0),
+        )
         ensure_jieba_ready()
 
     def _get_client(self) -> Qwen3EmbeddingClient:
@@ -341,7 +404,18 @@ class UnifiedMultilingualEmbedder:
             base_url=eff_url,
             model=self.model_name,
             embed_dim=self.embed_dim,
+            timeout_sec=120.0,
+            http_client=self._http_client,
         )
+
+    @staticmethod
+    def _prepare_embed_view(text: str, max_chars: int = 2400) -> str:
+        """Bound dense-embedding input length to stay safely inside Qwen3/llama-server n_ubatch (8192 tokens)
+        without altering persisted full-text `body_text` or Tantivy `bm25_body`."""
+        cleaned = str(text or "").strip()
+        if len(cleaned) <= max_chars:
+            return cleaned
+        return cleaned[:max_chars]
 
     def embed_texts(self, texts: list[str]) -> list[list[float]]:
         """Embed document probe texts into normalized 1024-dim `Qwen3-Embedding-0.6B` vectors (no query prefix)."""
@@ -351,15 +425,46 @@ class UnifiedMultilingualEmbedder:
             return []
         client = self._get_client()
         self.call_count += len(texts)
-        vecs, _ = client.embed_documents(texts, batch_size=32)
-        if not self.base_url:
-            _MANAGED_EMBED_SERVER.touch()
-        if vecs is None or len(vecs) != len(texts):
-            raise RuntimeError(
-                f"Qwen3EmbeddingClient failed to compute {self.embed_dim}-dim document embeddings "
-                f"(base_url={client.base_url!r})"
-            )
-        return vecs
+
+        prepared = [self._prepare_embed_view(t) for t in texts]
+        batches: list[list[str]] = []
+        cur_batch: list[str] = []
+        cur_chars = 0
+        gpu_active = (not self.base_url) and _MANAGED_EMBED_SERVER.is_gpu_mode
+        max_batch_items = 64 if gpu_active else 24
+        batch_char_budget = 14000 if gpu_active else 6400
+
+        for item in prepared:
+            item_len = max(1, len(item))
+            if cur_batch and (len(cur_batch) >= max_batch_items or cur_chars + item_len > batch_char_budget):
+                batches.append(cur_batch)
+                cur_batch = []
+                cur_chars = 0
+            cur_batch.append(item)
+            cur_chars += item_len
+        if cur_batch:
+            batches.append(cur_batch)
+
+        all_vecs: list[list[float]] = []
+        for batch in batches:
+            vecs, _ = client.embed_documents(batch, batch_size=len(batch))
+            if vecs is None or len(vecs) != len(batch):
+                # Retry one-by-one with tighter token budget before raising (never falls back to hash/zero vectors)
+                single_vecs: list[list[float]] = []
+                for single in batch:
+                    sv, _ = client.embed_documents([self._prepare_embed_view(single, max_chars=1200)], batch_size=1)
+                    if sv is None or len(sv) != 1:
+                        raise RuntimeError(
+                            f"Qwen3EmbeddingClient failed to compute {self.embed_dim}-dim document embeddings "
+                            f"(base_url={client.base_url!r}, item_len={len(single)})"
+                        )
+                    single_vecs.append(sv[0])
+                vecs = single_vecs
+            all_vecs.extend(vecs)
+            if not self.base_url:
+                _MANAGED_EMBED_SERVER.touch()
+
+        return all_vecs
 
     def embed_queries(
         self,

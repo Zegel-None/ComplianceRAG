@@ -38,8 +38,13 @@ _EXPLANATION_BANNER_RE = re.compile(r"^\s*(?:附[:：]?\s*)?条文说明\s*$")
 _AMENDMENT_RE = re.compile(r"第\s*(\d+|[一二三四五])\s*号修改单|Amendment\s*(\d+)", re.IGNORECASE)
 
 
+_FULLWIDTH_CLAUSE_TRANS = str.maketrans("０１２３４５６７８９．ＡＢＣＤＥＦＧＨＩＪＫＬＭＮＯＰＱＲＳＴＵＶＷＸＹＺ", "0123456789.ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+
+
 def _match_clause_heading(line: str) -> tuple[str, str] | None:
-    m = _CLAUSE_HEAD_RE.match(line)
+    stripped = line.lstrip()
+    head_prefix = stripped[:24].translate(_FULLWIDTH_CLAUSE_TRANS) + stripped[24:]
+    m = _CLAUSE_HEAD_RE.match(head_prefix)
     if not m:
         return None
     cpath = m.group(1)

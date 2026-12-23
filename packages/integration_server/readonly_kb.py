@@ -29,6 +29,9 @@ from contracts.py.models import (
     SearchKbRequest,
     SearchKbResponse,
 )
+from packages.track_a_core_kb.bridges.gpu_rerank_bridge import (
+    shutdown_managed_rerank_server,
+)
 from packages.track_a_core_kb.lance_index import (
     LANCE_TABLE_NAME,
     LanceProbeIndex,
@@ -36,6 +39,7 @@ from packages.track_a_core_kb.lance_index import (
     _scoped_lance_models_env,
     build_rag_chunks_schema,
     resolve_lance_models_home,
+    shutdown_managed_embed_server,
 )
 from packages.track_a_core_kb.search import HybridKbSearchEngine
 from packages.track_a_core_kb.sqlite_kb import SqliteKbStore
@@ -150,7 +154,15 @@ class ReadOnlyCoreKb:
         self.searcher = HybridKbSearchEngine(self.kb, self.lance, workbench_port=workbench_port)
 
     def close(self) -> None:
+        shutdown_managed_embed_server()
+        shutdown_managed_rerank_server()
         self.kb.close()
+
+    def get_document_meta(self, doc_id: str) -> dict[str, Any] | None:
+        """Read-only lookup of a document's metadata row (e.g., source_file_path for SELF_RULE_REVISION redline)."""
+        with self.kb.ephemeral_connection() as conn:
+            row = conn.execute("SELECT * FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
+            return dict(row) if row is not None else None
 
     async def search_kb(self, req: SearchKbRequest) -> SearchKbResponse:
         def _run_ro_search() -> SearchKbResponse:

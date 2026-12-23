@@ -48,7 +48,7 @@ dev = [
 rag8-server = "packages.integration_server.__main__:main"
 
 [tool.pytest.ini_options]
-testpaths = ["contracts/tests", "packages"]
+testpaths = ["contracts/tests", "packages", "bench"]
 pythonpath = ["."]
 asyncio_default_fixture_loop_scope = "function"
 

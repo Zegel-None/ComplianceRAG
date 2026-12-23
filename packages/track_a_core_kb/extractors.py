@@ -633,7 +633,16 @@ def _extract_json_handoff(p: pathlib.Path, raw_bytes: bytes, sha256: str, title_
         except (ValueError, TypeError):
             env = None
         if env is not None:
-            asset_dir = pathlib.Path(env.asset_root) if env.asset_root else None
+            asset_dir: pathlib.Path | None = None
+            raw_root = str(env.asset_root or "").strip()
+            if raw_root:
+                cand = pathlib.Path(raw_root)
+                if not cand.is_absolute():
+                    cand = p.parent / cand
+                if cand.is_dir():
+                    asset_dir = cand.resolve()
+            if asset_dir is None and p.parent.is_dir():
+                asset_dir = p.parent.resolve()
             return envelope_to_extracted_doc(env, file_path=p, asset_dir=asset_dir)
 
     doc_meta = data.get("document") or {}
