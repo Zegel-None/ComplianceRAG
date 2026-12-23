@@ -1,4 +1,4 @@
-// Contract types are imported read-only from contracts/ts/api_types.d.ts (single source of truth, v2.2.0).
+// Contract types are imported read-only from contracts/ts/api_types.d.ts (single source of truth, v0.1.1).
 import type {
   HotfixResponse,
   PurgeSandboxResponse,

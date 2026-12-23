@@ -1,11 +1,11 @@
-# ComplianceRAG 本地合规知识引擎与双向审稿工作台（v2.2 真引擎总装版）
+# ComplianceRAG 本地合规知识引擎与双向审稿工作台（v0.1.1）
 
 单进程本地服务（纯宽松开源协议，零 AGPL `pymupdf`、零伪哈希向量），同时提供：
 
 | 入口 | 地址 | 说明 |
 |---|---|---|
 | Web 工作台（Track C） | `http://127.0.0.1:18765/workbench/` | 4 大面板：异步入库与 OCR 1:1 抽检 / 深链阅读·附图灯箱·拖拽画框热修 / 企业与黄灯书签笔记 / 分包备份还原与沙盒倒计时 |
-| 工作台 API（Track A/B） | `http://127.0.0.1:18765/api/v1/*` | 24 个强类型契约路由（`contracts/api/routes_stub.py` v2.2），OpenAPI 文档：`/api/docs` |
+| 工作台 API（Track A/B） | `http://127.0.0.1:18765/api/v1/*` | 24 个强类型契约路由（`contracts/api/routes_stub.py`），OpenAPI 文档：`/api/docs` |
 | 通用 MCP（Track B） | `POST http://127.0.0.1:18765/mcp` 或 `mcp-stdio` | 6 个工具 + 2 个原生 MCP Prompts + `initialize.instructions`，**对 `kb_store.db` 物理只读** |
 | 健康检查 | `GET http://127.0.0.1:18765/healthz` | 服务健康态与双库隔离路径检查 |
 
@@ -29,19 +29,22 @@
 ## 一键安装与启动
 
 ```powershell
-# 1) 创建 Python 3.12 虚拟环境并安装依赖与三大同级引擎包（零 pymupdf）
+# 1) 创建 Python 3.12 虚拟环境，安装项目依赖、三大同级引擎包及本仓可编辑包（零 pymupdf）
 uv venv --python 3.12 .venv
 uv pip install --python .venv\Scripts\python.exe -r pyproject.toml --extra dev
 uv pip install --python .venv\Scripts\python.exe `
   -e "..\omega-ir" `
   -e "..\RAG-Office" `
   -e "..\RAG-Retrieval"
+uv pip install --python .venv\Scripts\python.exe --no-deps -e .
 
 # 2) 构建离线 Web 工作台前端（产物输出至 packages/track_c_web_workbench/dist，零外部 CDN）
 cd packages\track_c_web_workbench; npm ci; npm run build; cd ..\..
 
 # 3) 启动单进程总装服务（默认 http://127.0.0.1:18765）
-.venv\Scripts\python.exe -m packages.integration_server serve
+.venv\Scripts\compliancerag-server.exe serve
+# 或使用模块方式启动：
+# .venv\Scripts\python.exe -m packages.integration_server serve
 ```
 
 其他 CLI 子命令：`init`（初始化空双库与 `1024` 维 LanceDB 表）、`mcp-stdio`（启动物理只读 KB 的 stdio MCP 服务）。
@@ -76,11 +79,11 @@ cd packages\track_c_web_workbench; npm ci; npm run build; cd ..\..
   {
     "mcpServers": {
       "compliancerag": {
-        "command": "D:\\Agent-Studio\\Web-MCP-Gemini-GoogleAIbuild\\Gemini\\ComplianceRAG\\.venv\\Scripts\\python.exe",
+        "command": "<PATH_TO_COMPLIANCERAG>\\.venv\\Scripts\\python.exe",
         "args": ["-m", "packages.integration_server", "mcp-stdio"],
         "env": {
-          "PYTHONPATH": "D:\\Agent-Studio\\Web-MCP-Gemini-GoogleAIbuild\\Gemini\\ComplianceRAG",
-          "COMPLIANCE_RAG_DATA_DIR": "D:\\Agent-Studio\\Web-MCP-Gemini-GoogleAIbuild\\Gemini\\ComplianceRAG\\.runtime\\data"
+          "PYTHONPATH": "<PATH_TO_COMPLIANCERAG>",
+          "COMPLIANCE_RAG_DATA_DIR": "<PATH_TO_COMPLIANCERAG>\\.runtime\\data"
         }
       }
     }
@@ -105,7 +108,7 @@ $env:COMPLIANCE_RAG_REQUIRE_REAL_ENGINES="1"; .venv\Scripts\python.exe -m pytest
 # 3) Web 工作台类型检查、离线构建与组件/契约单测
 cd packages\track_c_web_workbench; npm run typecheck; npm run build; npx vitest run; cd ..\..
 
-# 4) 十合一静态/类型/死代码/安全/架构质量门禁与 Skill 规范校验
-node D:\Agent-Studio\gemigravity-mcp-harness\local-runtime\engines\stage-gate.mjs --target . --profile full
+# 4) 静态/类型/死代码/安全/架构质量门禁（如已配置本地 stage-gate）与 Skill 规范校验
+node <PATH_TO_STAGE_GATE_MJS> --target . --profile full
 agnix --target antigravity skills/compliancerag-advisor/SKILL.md
 ```

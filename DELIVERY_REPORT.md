@@ -1,8 +1,8 @@
-# ComplianceRAG v2.2 交付终验报告（`DELIVERY_REPORT.md`）
+# ComplianceRAG v0.1.1 交付终验报告（`DELIVERY_REPORT.md`）
 
 ## 1. 交付概览与核心承诺兑现
 
-`ComplianceRAG`（v2.2.0）已完成单机全离线多体裁合规知识库引擎（Track A）、物理只读 KB 边界与沙盒双向审稿 MCP 服务（Track B）、四面板离线 Web 工作台（Track C）以及黑盒真语料评测靶场（`bench/`）的全量总装封板：
+`ComplianceRAG`（v0.1.1）已完成单机全离线多体裁合规知识库引擎（Track A）、物理只读 KB 边界与沙盒双向审稿 MCP 服务（Track B）、四面板离线 Web 工作台（Track C）以及黑盒真语料评测靶场（`bench/`）的全量总装封板：
 
 - **100% 宽松开源协议合规（零 AGPL）**：运行时与 `.venv`（Python 3.12.14）物理卸载 `pymupdf`（`fitz`），全仓 AST 扫描 `0` 处 `pymupdf/fitz` 导入；PDF 渲染切图与合成统一采用 `pypdfium2` + `pypdf` + `betteroffice-docx`（Apache-2.0 / BSD / MIT）。
 - **零伪哈希向量与零静默兜底**：全仓物理清除 `_hash_embed_one` 与硬编码双语词对表，默认在 **`NVIDIA GeForce RTX 4080 SUPER`（16GB CUDA GPU）** 上按需唤醒 **GPU 三核（`RAG-OCR` + CUDA `Qwen3-Embedding-0.6B` + CUDA `Qwen3-Reranker-0.6B`）**，并在 `$env:COMPLIANCE_RAG_REQUIRE_REAL_ENGINES="1"` 反作弊门禁下通过全量 `pytest` 与 `bench/`（`0 failed, 0 skipped`）。
@@ -51,10 +51,10 @@
 | GPU 子进程引擎 | 运行载体与精度 | 实测吞吐 / 启动耗时 | 运行期显存占用 | 退出 / 空闲 TTL 后残留显存 |
 |---|---|---|---|---|
 | **`RAG-OCR` 版面与视觉解析** | `RAG-OCR\.venv` `rag_ocr.batch_worker` (`8gb_dgpu`) | 3 份真国标酷刑 PDF 批入库总耗时 **`21.44 s`** | 峰值 **`2977.52 MB`** | 批完成即刻退出 -> **`0.0 MB`** |
-| **`Qwen3-Embedding-0.6B`（1024 维）** | `C:\RAG-Bench\models\llama-gpu\llama-server.exe -ngl 99` (`Q8_0` CUDA 12.4) | 冷启动 `1.10 s`；64 条批编码 **`106.6 ms`**；5 部全本国标 + 13 份外标/SDS/政策全量建库总耗时 **`31.90 s`** | **`~750 MB`** | 60s Idle TTL / `close()` -> **`0.0 MB`** |
-| **`Qwen3-Reranker-0.6B`（L2 精排）** | `C:\RAG-Bench\.train-venv` `gpu_rerank_worker.py` (`torch 2.14.1+cu126`, `bfloat16`) | 本地权重 `3843 tensors/s` 离线秒级加载，单次 Top-30 精排毫秒级响应 | **`1136.37 MB`**（Reserved `1160.0 MB`） | 60s Idle TTL / `close()` -> **`0.0 MB`** |
+| **`Qwen3-Embedding-0.6B`（1024 维）** | `<MODELS_DIR>\llama-gpu\llama-server.exe -ngl 99` (`Q8_0` CUDA 12.4) | 冷启动 `1.10 s`；64 条批编码 **`106.6 ms`**；5 部全本国标 + 13 份外标/SDS/政策全量建库总耗时 **`31.90 s`** | **`~750 MB`** | 60s Idle TTL / `close()` -> **`0.0 MB`** |
+| **`Qwen3-Reranker-0.6B`（L2 精排）** | `<RERANK_VENV>` `gpu_rerank_worker.py` (`torch 2.14.1+cu126`, `bfloat16`) | 本地权重 `3843 tensors/s` 离线秒级加载，单次 Top-30 精排毫秒级响应 | **`1136.37 MB`**（Reserved `1160.0 MB`） | 60s Idle TTL / `close()` -> **`0.0 MB`** |
 
-> 无独显环境或显式设置 `COMPLIANCE_RAG_FORCE_CPU=1` 时，系统自动无感回退至 `C:\RAG-Bench\models\llama-cpu\llama-server.exe` 与确定性结构重排，保持 100% 离线可用。
+> 无独显环境或显式设置 `COMPLIANCE_RAG_FORCE_CPU=1` 时，系统自动无感回退至 `<MODELS_DIR>\llama-cpu\llama-server.exe` 与确定性结构重排，保持 100% 离线可用。
 
 ---
 
@@ -65,13 +65,13 @@
 | 靶场模块 | 测试语料与规模 | 核心门禁指标 | 实测结果 | 结论 |
 |---|---|---|---|---|
 | **Module A：真 PDF 版面与 `RAG-OCR` 酷刑关**（`34.33 s`） | `RAG-OCR\难题集` 3 部真 PDF（`GB/T 48167-2026` 矢量带附图、`GB/T 686-2023` 扫描化学试剂、`GB/T 20206-2006_已废止`） | 电子矢量正常附图误报数 = `0`；异常页真 PNG `crop.png` + `overlays`；条款/表限值召回与深链；`Range: bytes=0-1023` `206`；批后显存 `0.0 MB` | 误报 **`0`**；切图与 `overlays` `100%` 有效；4 组召回与深链 **`4/4`**；`Range 206` **`3/3`**；批后与退出显存 **`0.0 MB`** | **PASS（7/7）** |
-| **Module B：5 部真 EHS 国标全文 + 外标 + 16 节 SDS 混合召回与拒答关**（`99.58 s`） | `C:\RAG-Bench\domain_gb_ocr_corpus` 5 部完整真国标（`GB 30871-2022`、`GB 15603-2022`、`GB 39800.1-2020`、`GB 2894-2025`、`GB 18597-2023`）+ `SEMI S2 / NFPA 318` + 5 份 16 节 SDS + 修改单 + 4 级属地政策，共 **28 道考题** | `Recall@5 >= 0.90`；SDS 8/9 节跨化学品串味率 `== 0.0%`；4 道库外虚构标准/无关问题 `negative_fpr == 0.0`；外部 handoff `figures/*` & `alerts/*` 入 `vault/` 真 PNG 可读；GPU 向量+重排双激活且退出显存 `0.0 MB` | **`Recall@5 = 1.0000`（`28/28` 全中）**；SDS 串味率 **`0.0000`（`0/24`）**；拒答误报率 **`0.0000`（`4/4` 拒答）**；建库耗时 **`31.90 s`**；`embed_device=cuda`、`rerank_device=cuda:0`；退出显存 **`0.0 MB`** | **PASS（8/8）** |
+| **Module B：5 部真 EHS 国标全文 + 外标 + 16 节 SDS 混合召回与拒答关**（`99.58 s`） | `<BENCH_CORPUS_DIR>\domain_gb_ocr_corpus` 5 部完整真国标（`GB 30871-2022`、`GB 15603-2022`、`GB 39800.1-2020`、`GB 2894-2025`、`GB 18597-2023`）+ `SEMI S2 / NFPA 318` + 5 份 16 节 SDS + 修改单 + 4 级属地政策，共 **28 道考题** | `Recall@5 >= 0.90`；SDS 8/9 节跨化学品串味率 `== 0.0%`；4 道库外虚构标准/无关问题 `negative_fpr == 0.0`；外部 handoff `figures/*` & `alerts/*` 入 `vault/` 真 PNG 可读；GPU 向量+重排双激活且退出显存 `0.0 MB` | **`Recall@5 = 1.0000`（`28/28` 全中）**；SDS 串味率 **`0.0000`（`0/24`）**；拒答误报率 **`0.0000`（`4/4` 拒答）**；建库耗时 **`31.90 s`**；`embed_device=cuda`、`rerank_device=cuda:0`；退出显存 **`0.0 MB`** | **PASS（8/8）** |
 | **Module C：多企业隔离 + Word/Excel 10 雷双向审稿 + 分包备份还原闭环**（`47.50 s`） | 虚构企业 A（`320571`）与企业 B（`320500`）+ 带 `<w:numPr>` 家规 `.docx` + 10 雷承包商方案 `.docx`（含自动编号、OMML、表格违规、负面承诺、前后矛盾、缺件）+ 脏公式台账 `.xlsx` + `v2` 重审稿 + 制度换版稿 | 租户隔离 `100%`；负面承诺防误核销 `100%`；Excel `CACHE_STALE_DRIFT` 捕获 `100%`；三段式批注含表格单元格且 `0` 落第 0 段；原生红线对比有效；`CitationPostCheck` 拦假 `100%` / 缺件误杀 `0%`；`kb_store.db` 零污染；`PERSONAL_GENERAL_ONLY` 零泄密且空实例还原成功；沙盒物理字节清零 | 隔离 **`100%`**；2 处负面承诺全拦截；`D2` 脏缓存 `0.3 vs 2.4` 精准捕获；导出 **10 条**批注（表格单元格 **3 条**，第 0 段 **0 条**）；红线修订 **14 处**；`kb_store.db` 指纹零变化；新实例还原热修重放通过；`VACUUM` 后敏感字节 **`0` 残留** | **PASS（13/13）** |
 | **Module D：Stage 5 真实独立进程与双通道 MCP 冒烟终验**（`25.80 s`） | `subprocess.Popen` 独立启动 `python -m packages.integration_server serve` + 独立 `mcp-stdio` 子进程 | `/healthz`；4 个 `/workbench/*` SPA 路由与 JS/CSS/`pdf.worker` 静态资源；OpenAPI 24 路由 1:1 全等；HTTP `/mcp` + `mcp-stdio` 握手/Prompts/6 工具全通；关停后 `0` 残留进程与 `0.0 MB` 显存 | 4 个 SPA 路由与离线静态包全 `200`；OpenAPI **24/24** 全等；HTTP `/mcp` 与 `mcp-stdio` 6 工具 + 2 Prompts 全通；关停后残留 PID **`0`**、残留显存 **`0.0 MB`** | **PASS（7/7）** |
 
 ---
 
-## 5. 锁定接口清单（v2.2 契约 1:1 对齐）
+## 5. 锁定接口清单（24 路由 + 6 工具契约 1:1 对齐）
 
 ### 5.1 Web 工作台 REST API（24 个强类型端点，前缀 `/api/v1`）
 
@@ -101,7 +101,7 @@
 
 ```powershell
 # 1. 启动本地单进程总装服务（同时挂载 /workbench/、/api/v1/* 与 /mcp）
-.venv\Scripts\python.exe -m packages.integration_server serve --host 127.0.0.1 --port 18765
+.venv\Scripts\compliancerag-server.exe serve --host 127.0.0.1 --port 18765
 
 # 2. 运行真语料四模块黑盒评测靶场（RTX 4080 SUPER 真 GPU 加速）
 $env:COMPLIANCE_RAG_REQUIRE_REAL_ENGINES="1"; .venv\Scripts\python.exe -m bench.run_bench
@@ -109,8 +109,8 @@ $env:COMPLIANCE_RAG_REQUIRE_REAL_ENGINES="1"; .venv\Scripts\python.exe -m bench.
 # 3. 运行全仓真引擎测试（contracts + Track A + Track B + integration + bench，0 failed / 0 skipped）
 $env:COMPLIANCE_RAG_REQUIRE_REAL_ENGINES="1"; .venv\Scripts\python.exe -m pytest -q
 
-# 4. 运行前端类型检查、离线生产构建与 Vitest 单测 + 十合一质量门禁
+# 4. 运行前端类型检查、离线生产构建与 Vitest 单测 + 质量门禁
 Push-Location packages\track_c_web_workbench; npm run typecheck; npm run build; npx vitest run; Pop-Location
-node D:\Agent-Studio\gemigravity-mcp-harness\local-runtime\engines\stage-gate.mjs --target . --profile full
+node <PATH_TO_STAGE_GATE_MJS> --target . --profile full
 agnix --target antigravity skills/compliancerag-advisor/SKILL.md
 ```

@@ -225,7 +225,7 @@ class ComplianceMcpServer:
     """6-Tool + Native Prompts MCP JSON-RPC 2.0 server backed by CoreKbProtocol & EphemeralAuditProtocol DI."""
 
     SERVER_NAME = "compliancerag-mcp"
-    SERVER_VERSION = "2.2.0"
+    SERVER_VERSION = "0.1.1"
     PROTOCOL_VERSION = SUPPORTED_MCP_PROTOCOL_VERSIONS[0]
     SUPPORTED_PROTOCOL_VERSIONS = SUPPORTED_MCP_PROTOCOL_VERSIONS
     SERVER_INSTRUCTIONS = COMPLIANCE_ADVISOR_INSTRUCTIONS

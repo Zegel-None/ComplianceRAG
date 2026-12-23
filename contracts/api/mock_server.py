@@ -403,7 +403,7 @@ class MockWorkbenchGateway:
         return PurgeSandboxResponse(purged=True, purged_docs=removed)
 
 
-app = FastAPI(title="ComplianceRAG Mock Workbench Server", version="2.2.0")
+app = FastAPI(title="ComplianceRAG Mock Workbench Server", version="0.1.1")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[

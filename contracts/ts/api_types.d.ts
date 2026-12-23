@@ -1,4 +1,4 @@
-// Auto-generated from contracts/ts/openapi.json (ComplianceRAG Workbench API v2.2.0)
+// Auto-generated from contracts/ts/openapi.json (ComplianceRAG Workbench API v0.1.1)
 // Do NOT hand-edit; keep synchronized with `python -m contracts.api.routes_stub --export-openapi contracts/ts/openapi.json`
 
 export type AuthorityTier = "STATUTE_MANDATORY" | "CORP_BINDING" | "TECH_RECOMMENDED" | "PRACTICE_REFERENCE";

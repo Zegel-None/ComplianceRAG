@@ -324,7 +324,7 @@ def export_openapi_schema(output_path: Path) -> None:
 
             return _noop
 
-    app = FastAPI(title="ComplianceRAG Compliance Workbench API", version="2.2.0")
+    app = FastAPI(title="ComplianceRAG Compliance Workbench API", version="0.1.1")
     app.include_router(build_workbench_router(cast(WorkbenchApiProtocol, _Stub())))
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(

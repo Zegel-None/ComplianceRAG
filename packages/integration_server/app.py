@@ -119,7 +119,7 @@ def create_app(settings: IntegrationSettings | None = None) -> FastAPI:
 
     app = FastAPI(
         title="ComplianceRAG Integration Server",
-        version="2.2.0",
+        version="0.1.1",
         lifespan=lifespan,
         docs_url="/api/docs",
         openapi_url="/api/openapi.json",
