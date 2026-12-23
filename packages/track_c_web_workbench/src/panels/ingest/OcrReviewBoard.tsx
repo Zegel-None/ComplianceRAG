@@ -1,0 +1,305 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { errorMessage } from "../../api/client";
+import type { OcrAnomalyItem, ReconstructPreview } from "../../api/types";
+import { useApi } from "../../app/providers";
+import { useRouter } from "../../app/router";
+import { PdfPageView } from "../../components/PdfPageView";
+import { Badge, Button, Card, inputCls, Notice } from "../../components/ui";
+import { bboxToOverlay } from "../../lib/bbox";
+import { buildReaderSearch, parseBbox } from "../../lib/deeplink";
+
+// `reason` is an open string in the contract; only codes observed in mock_server get a label, others show raw.
+const REASON_LABEL: Record<string, string> = {
+  SUSPECTED_TEXT_MISCUT_AS_IMAGE: "疑似文字框漏识误切为图片",
+};
+
+export function sortBySeverity(items: OcrAnomalyItem[]): OcrAnomalyItem[] {
+  return [...items].sort((a, b) => (b.severity_score ?? 0) - (a.severity_score ?? 0));
+}
+
+function statusTone(s: OcrAnomalyItem["review_status"]) {
+  return s === "FIXED" ? "success" : s === "IGNORED" ? "neutral" : "warn";
+}
+
+interface OverlayBox {
+  key: string;
+  rect: NonNullable<ReturnType<typeof bboxToOverlay>>;
+  text: string;
+}
+
+function toOverlayBoxes(preview: ReconstructPreview): OverlayBox[] {
+  const boxes: OverlayBox[] = [];
+  const item = preview.item;
+  const main = parseBbox(item.bbox);
+  if (main) {
+    const rect = bboxToOverlay(main, "TOPLEFT");
+    if (rect) boxes.push({ key: "alert", rect, text: item.suspect_text || "（OCR 未识别出文字 / 误切为图片框）" });
+  }
+  (preview.overlays ?? []).forEach((ov, i) => {
+    const b = parseBbox(ov.bbox);
+    const rect = b ? bboxToOverlay(b, "TOPLEFT") : null;
+    if (rect) boxes.push({ key: `ov-${i}`, rect, text: typeof ov.text === "string" ? ov.text : "" });
+  });
+  return boxes;
+}
+
+function AnomalyCompare({ alertId, onResolved }: { alertId: string; onResolved: () => void }) {
+  const api = useApi();
+  const { navigate } = useRouter();
+  const [preview, setPreview] = useState<ReconstructPreview | null>(null);
+  const [pdf, setPdf] = useState<ArrayBuffer | null>(null);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [fixMode, setFixMode] = useState<"TEXT_FIX" | "IMAGE_TO_TEXT">("IMAGE_TO_TEXT");
+  const [fixText, setFixText] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    setPreview(null);
+    setPdf(null);
+    setPdfError(null);
+    setError(null);
+    setInfo(null);
+    (async () => {
+      try {
+        const p = await api.getReconstructPreview(alertId);
+        if (cancelled) return;
+        setPreview(p);
+        setFixText(p.item.suspect_text ?? "");
+        if (p.raw_pdf_url) {
+          try {
+            const bytes = await api.fetchRawPdf(p.item.doc_id);
+            if (!cancelled) setPdf(bytes);
+          } catch (e) {
+            if (!cancelled) setPdfError(errorMessage(e));
+          }
+        }
+      } catch (e) {
+        if (!cancelled) setError(errorMessage(e));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [api, alertId]);
+
+  const resolve = async (action: "FIXED" | "IGNORED") => {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api.resolveOcrAnomaly(alertId, action);
+      setInfo(`告警 ${r.alert_id} 已处置为 ${r.review_status}`);
+      onResolved();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** 改字/误切图补录：先按 owner_clause_id 查锚点，再走热修契约，最后标记 FIXED。 */
+  const hotfixThenResolve = async () => {
+    const item = preview?.item;
+    if (!item?.owner_clause_id) return;
+    if (!fixText.trim()) {
+      setError("请填写修正后的正文。");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const lookup = await api.lookupClause({ clause_id: item.owner_clause_id });
+      if (lookup.status !== "OK" || !lookup.clause) {
+        throw new Error(lookup.friendly_message || "源文档已移除，无法热修");
+      }
+      await api.applyHotfix({
+        clause_id: lookup.clause.clause_id,
+        anchor_uri: lookup.clause.anchor_uri,
+        op_type: fixMode,
+        patched_text: fixText,
+        crop_bbox: fixMode === "IMAGE_TO_TEXT" ? (parseBbox(item.bbox) ?? []) : [],
+        operator_note: `OCR 抽检 ${item.alert_id} 处置`,
+      });
+      const r = await api.resolveOcrAnomaly(alertId, "FIXED");
+      setInfo(`已热修条款并将告警 ${r.alert_id} 标记为 ${r.review_status}`);
+      onResolved();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (error && !preview) return <Notice tone="error">{error}</Notice>;
+  if (!preview) return <p className="text-sm text-slate-500">正在加载回拼预览…</p>;
+  const item = preview.item;
+  const bbox = parseBbox(item.bbox);
+  const boxes = toOverlayBoxes(preview);
+
+  return (
+    <div className="space-y-3" data-testid="anomaly-compare">
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <span className="font-semibold">{item.doc_title || item.doc_id}</span>
+        <Badge tone="warn">{REASON_LABEL[item.reason] ?? item.reason}</Badge>
+        <span>第 {item.page_no ?? 1} 页</span>
+        <span>置信度 {(item.confidence_score ?? 0).toFixed(2)}</span>
+        <Badge tone={statusTone(item.review_status)}>{item.review_status ?? "PENDING"}</Badge>
+      </div>
+      {item.diagnostic_detail ? <p className="text-sm text-slate-600">{item.diagnostic_detail}</p> : null}
+      <div className="grid grid-cols-2 gap-3">
+        <div className="min-w-0 overflow-auto rounded border border-slate-200 p-2">
+          <h3 className="mb-1 text-xs font-semibold text-slate-600">左：原始 PDF 页</h3>
+          {pdfError ? <Notice tone="error">原件加载失败：{pdfError}</Notice> : null}
+          <PdfPageView data={pdf} pageNumber={item.page_no ?? 1} highlights={bbox ? [bbox] : []} scale={1} label="原件" />
+        </div>
+        <div className="min-w-0 rounded border border-slate-200 p-2">
+          <h3 className="mb-1 text-xs font-semibold text-slate-600">右：OCR 回拼框体（1:1 版式）</h3>
+          <div
+            className="relative w-full border border-dashed border-slate-300 bg-slate-50"
+            style={{ aspectRatio: "210 / 297" }}
+            data-testid="ocr-reconstruct"
+          >
+            {boxes.map((b) => (
+              <div
+                key={b.key}
+                className="absolute overflow-hidden border border-rose-400 bg-white/80 p-0.5 text-[10px] leading-tight text-slate-800"
+                style={{ left: `${b.rect.left}%`, top: `${b.rect.top}%`, width: `${b.rect.width}%`, height: `${b.rect.height}%` }}
+              >
+                {b.text}
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+      {item.owner_clause_id ? (
+        <div className="space-y-2 rounded border border-slate-200 p-3">
+          <div className="flex items-center gap-3 text-sm">
+            <span className="font-medium">原地改字 / 误切图补录为正文</span>
+            <label className="flex items-center gap-1">
+              <input type="radio" name={`fix-${alertId}`} checked={fixMode === "IMAGE_TO_TEXT"} onChange={() => setFixMode("IMAGE_TO_TEXT")} />
+              IMAGE_TO_TEXT
+            </label>
+            <label className="flex items-center gap-1">
+              <input type="radio" name={`fix-${alertId}`} checked={fixMode === "TEXT_FIX"} onChange={() => setFixMode("TEXT_FIX")} />
+              TEXT_FIX
+            </label>
+          </div>
+          <textarea
+            className={`${inputCls} h-20`}
+            aria-label="修正后的正文"
+            value={fixText}
+            onChange={(e) => setFixText(e.target.value)}
+          />
+          <div className="flex gap-2">
+            <Button variant="primary" disabled={busy} onClick={hotfixThenResolve}>
+              热修并标记 FIXED
+            </Button>
+            <Button
+              variant="ghost"
+              onClick={() =>
+                navigate("reader", buildReaderSearch({ clauseId: item.owner_clause_id ?? undefined, page: item.page_no, bbox }))
+              }
+            >
+              在阅读器中打开
+            </Button>
+          </div>
+        </div>
+      ) : null}
+      <div className="flex gap-2">
+        <Button disabled={busy} onClick={() => resolve("FIXED")}>
+          标记已修复 FIXED
+        </Button>
+        <Button disabled={busy} onClick={() => resolve("IGNORED")}>
+          版面正常，忽略告警 IGNORED
+        </Button>
+      </div>
+      {error ? <Notice tone="error">{error}</Notice> : null}
+      {info ? <Notice tone="success">{info}</Notice> : null}
+    </div>
+  );
+}
+
+export function OcrReviewBoard() {
+  const api = useApi();
+  const [onlyPending, setOnlyPending] = useState(true);
+  const [items, setItems] = useState<OcrAnomalyItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      setItems(await api.listOcrQueue(onlyPending));
+      setError(null);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setLoading(false);
+    }
+  }, [api, onlyPending]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const sorted = useMemo(() => sortBySeverity(items), [items]);
+
+  return (
+    <Card
+      title={`OCR 质检异常抽检（${sorted.length}）`}
+      actions={
+        <>
+          <label className="flex items-center gap-1 text-sm">
+            <input type="checkbox" checked={onlyPending} onChange={(e) => setOnlyPending(e.target.checked)} />
+            仅待处置
+          </label>
+          <Button onClick={() => void load()}>刷新</Button>
+        </>
+      }
+    >
+      {error ? <Notice tone="error">{error}</Notice> : null}
+      {loading && items.length === 0 ? <p className="text-sm text-slate-500">加载中…</p> : null}
+      {!loading && sorted.length === 0 && !error ? <Notice tone="success">暂无待抽检异常页。</Notice> : null}
+      {sorted.length > 0 ? (
+        <table className="w-full text-left text-sm">
+          <thead className="text-xs text-slate-500">
+            <tr>
+              <th className="py-1">风险分</th>
+              <th>文档</th>
+              <th>页</th>
+              <th>原因</th>
+              <th>状态</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {sorted.map((it) => (
+              <tr key={it.alert_id} className={`border-t border-slate-100 ${selected === it.alert_id ? "bg-indigo-50" : ""}`}>
+                <td className="py-1.5 font-mono">{(it.severity_score ?? 0).toFixed(2)}</td>
+                <td className="max-w-xs truncate">{it.doc_title || it.doc_id}</td>
+                <td>{it.page_no ?? 1}</td>
+                <td>{REASON_LABEL[it.reason] ?? it.reason}</td>
+                <td>
+                  <Badge tone={statusTone(it.review_status)}>{it.review_status ?? "PENDING"}</Badge>
+                </td>
+                <td className="text-right">
+                  <Button variant="ghost" onClick={() => setSelected(it.alert_id)} aria-label={`抽检 ${it.alert_id}`}>
+                    抽检
+                  </Button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : null}
+      {selected ? (
+        <div className="mt-4 border-t border-slate-100 pt-4">
+          <AnomalyCompare key={selected} alertId={selected} onResolved={() => void load()} />
+        </div>
+      ) : null}
+    </Card>
+  );
+}
