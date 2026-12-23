@@ -5,7 +5,6 @@ import { useApi, useEnterprises } from "../../app/providers";
 import { useRouter } from "../../app/router";
 import { Badge, Button, Card, inputCls, Notice } from "../../components/ui";
 import { buildReaderSearch } from "../../lib/deeplink";
-import { type BookmarkAlert, computeBookmarkAlerts, needsAttention } from "../../lib/noteAlerts";
 
 type Scope = NonNullable<BookmarkNoteUpsertRequest["scope_type"]>;
 type Todo = NonNullable<BookmarkNoteUpsertRequest["todo_status"]>;
@@ -24,14 +23,14 @@ function linkFor(uri: string) {
   return buildReaderSearch(uri.startsWith("omega://") ? { anchorUri: uri } : { clauseId: uri });
 }
 
-/** 书签式双层笔记（企业私有 / 个人通用）+ 关联条款换版/删除小黄灯轻提醒。 */
+/** 书签式双层笔记（企业私有 / 个人通用）+ 服务端直出零 N+1 变动小黄灯与一键消灯。 */
 export function NotesBoard() {
   const api = useApi();
   const { navigate } = useRouter();
   const { active } = useEnterprises();
   const [notes, setNotes] = useState<NoteRecord[]>([]);
-  const [alerts, setAlerts] = useState<Record<string, BookmarkAlert>>({});
   const [draft, setDraft] = useState<Draft>(EMPTY);
+  const [ackingId, setAckingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const activeId = active?.enterprise_id ?? null;
@@ -41,9 +40,6 @@ export function NotesBoard() {
       const list = await api.listNotes(activeId);
       setNotes(list);
       setError(null);
-      const uris = list.flatMap((n) => n.bookmarked_uris ?? []);
-      const res = await computeBookmarkAlerts(uris, (k) => api.lookupClause(k));
-      setAlerts(Object.fromEntries(res.map((a) => [a.uri, a])));
     } catch (e) {
       setError(errorMessage(e));
     }
@@ -70,7 +66,14 @@ export function NotesBoard() {
       enterprise_id: draft.scope_type === "ENTERPRISE_PRIVATE" ? activeId : null,
       note_content: draft.note_content,
       todo_status: draft.todo_status,
-      bookmarked_uris: [...new Set(draft.urisText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean))],
+      bookmarked_uris: [
+        ...new Set(
+          draft.urisText
+            .split(/\r?\n/)
+            .map((s) => s.trim())
+            .filter(Boolean),
+        ),
+      ],
     };
     try {
       const r = await api.upsertNote(req);
@@ -79,6 +82,28 @@ export function NotesBoard() {
       await load();
     } catch (e) {
       setError(errorMessage(e));
+    }
+  };
+
+  const acknowledgeAlert = async (n: NoteRecord) => {
+    setAckingId(n.note_id);
+    setError(null);
+    try {
+      await api.upsertNote({
+        note_id: n.note_id,
+        scope_type: n.scope_type,
+        enterprise_id: n.scope_type === "ENTERPRISE_PRIVATE" ? (n.enterprise_id ?? activeId) : null,
+        note_content: n.note_content,
+        todo_status: n.todo_status ?? "NONE",
+        bookmarked_uris: n.bookmarked_uris ?? [],
+        ack_change_alert: true,
+      });
+      setInfo(`已复核并消除笔记 ${n.note_id} 的变动黄灯提醒。`);
+      await load();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setAckingId(null);
     }
   };
 
@@ -91,12 +116,12 @@ export function NotesBoard() {
       urisText: (n.bookmarked_uris ?? []).join("\n"),
     });
 
-  const flagged = notes.filter((n) => (n.bookmarked_uris ?? []).some((u) => needsAttention(alerts[u]?.kind ?? "OK")));
+  const flagged = notes.filter((n) => Boolean(n.has_doc_change_alert));
 
   return (
     <Card
       title={`书签笔记与待办${active ? ` · ${active.enterprise_name}` : ""}`}
-      actions={<Button onClick={() => void load()}>刷新/复核提醒</Button>}
+      actions={<Button onClick={() => void load()}>刷新</Button>}
     >
       {flagged.length > 0 ? (
         <Notice tone="warn">
@@ -105,12 +130,16 @@ export function NotesBoard() {
       ) : null}
       <ul className="my-3 space-y-2" aria-label="笔记列表">
         {notes.map((n) => {
-          const lamp = (n.bookmarked_uris ?? []).some((u) => needsAttention(alerts[u]?.kind ?? "OK"));
+          const lamp = Boolean(n.has_doc_change_alert);
+          const hint = n.change_alert_hint?.trim() || "关联文档发生换版或删除，请复核笔记内容。";
           return (
-            <li key={n.note_id} className={`rounded border p-3 text-sm ${lamp ? "border-amber-300 bg-amber-50" : "border-slate-200"}`}>
+            <li
+              key={n.note_id}
+              className={`rounded border p-3 text-sm ${lamp ? "border-amber-300 bg-amber-50" : "border-slate-200"}`}
+            >
               <div className="mb-1 flex flex-wrap items-center gap-2">
                 {lamp ? (
-                  <span role="img" aria-label="变动提醒" title="关联文档变动，请复核" data-testid={`lamp-${n.note_id}`}>
+                  <span role="img" aria-label="变动提醒" title={hint} data-testid={`lamp-${n.note_id}`}>
                     🟡
                   </span>
                 ) : null}
@@ -120,24 +149,38 @@ export function NotesBoard() {
                 {n.todo_status && n.todo_status !== "NONE" ? (
                   <Badge tone={n.todo_status === "DONE" ? "success" : "warn"}>{n.todo_status}</Badge>
                 ) : null}
-                <Button variant="ghost" className="ml-auto" onClick={() => edit(n)}>
-                  编辑
-                </Button>
+                <div className="ml-auto flex items-center gap-1">
+                  {lamp ? (
+                    <Button
+                      variant="secondary"
+                      className="px-2 py-1 text-xs"
+                      disabled={ackingId === n.note_id}
+                      onClick={() => void acknowledgeAlert(n)}
+                      aria-label={`已复核·消除黄灯 ${n.note_id}`}
+                    >
+                      {ackingId === n.note_id ? "消灯中…" : "已复核·消除黄灯"}
+                    </Button>
+                  ) : null}
+                  <Button variant="ghost" onClick={() => edit(n)}>
+                    编辑
+                  </Button>
+                </div>
               </div>
+              {lamp ? (
+                <div className="mb-2" data-testid={`alert-hint-${n.note_id}`}>
+                  <Badge tone="warn">{hint}</Badge>
+                </div>
+              ) : null}
               <p className="whitespace-pre-wrap">{n.note_content}</p>
               {(n.bookmarked_uris ?? []).length > 0 ? (
                 <ul className="mt-2 space-y-1">
-                  {(n.bookmarked_uris ?? []).map((u) => {
-                    const a = alerts[u];
-                    return (
-                      <li key={u} className="flex flex-wrap items-center gap-2 text-xs">
-                        <Button variant="ghost" onClick={() => navigate("reader", linkFor(u))}>
-                          🔖 <span className="break-all font-mono">{u}</span>
-                        </Button>
-                        {a && needsAttention(a.kind) ? <Badge tone="warn">{a.message}</Badge> : null}
-                      </li>
-                    );
-                  })}
+                  {(n.bookmarked_uris ?? []).map((u) => (
+                    <li key={u} className="flex flex-wrap items-center gap-2 text-xs">
+                      <Button variant="ghost" onClick={() => navigate("reader", linkFor(u))}>
+                        🔖 <span className="break-all font-mono">{u}</span>
+                      </Button>
+                    </li>
+                  ))}
                 </ul>
               ) : null}
             </li>

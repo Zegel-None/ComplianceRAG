@@ -1,6 +1,14 @@
-// In-memory replica of contracts/api/mock_server.py semantics, exposed as a `fetch` implementation.
-// Used by component tests so UI flows run against the same state machine as the Python mock.
-import type { EvidenceClauseHit, IngestJobStatus, OcrAnomalyItem } from "../api/types";
+// In-memory replica of contracts/api/mock_server.py + Track A v2.2 semantics, exposed as a `fetch` implementation.
+import type {
+  BackupRestoreResponse,
+  EvidenceClauseHit,
+  HostPickPathsResponse,
+  IngestJobStatus,
+  NoteRecord,
+  OcrAnomalyItem,
+  OverlayBox,
+  SandboxStatusResponse,
+} from "../api/types";
 
 export const SAMPLE_URI =
   'omega://L2/GB500162014@2018#3.4.1?loc=pdf_bbox:{"bbox":[0.1,0.2,0.88,0.35],"page":41,"rot":0}';
@@ -11,6 +19,13 @@ interface RecordedCall {
   path: string;
   query: URLSearchParams;
   body: unknown;
+  rawBody?: BodyInit | null;
+}
+
+interface ReconstructExtra {
+  overlays?: OverlayBox[];
+  crop_image_url?: string | null;
+  reconstructed_image_url?: string | null;
 }
 
 export function createFakeServer() {
@@ -42,6 +57,8 @@ export function createFakeServer() {
       review_status: "PENDING",
     },
   };
+  const cropAvailable: Record<string, boolean> = { "alert-01": true };
+  const reconstructExtras: Record<string, ReconstructExtra> = {};
   const docs: Record<string, Record<string, unknown>> = {
     doc_gb50016_2014: {
       doc_id: "doc_gb50016_2014",
@@ -51,7 +68,10 @@ export function createFakeServer() {
       corpus_layer: "L2",
       doc_role: "EXTERNAL_NORM",
       genre_adapter: "NAT_STANDARD",
+      authority_tier: "STATUTE_MANDATORY",
       enterprise_id: null,
+      language: "zh",
+      region_code: "CN",
       is_enabled: true,
     },
     doc_corp_hotwork: {
@@ -62,11 +82,15 @@ export function createFakeServer() {
       corpus_layer: "L4",
       doc_role: "CORP_ACTIVE_RULE",
       genre_adapter: "GENERIC_FALLBACK",
+      authority_tier: "CORP_BINDING",
       enterprise_id: "ent-a",
+      language: "zh",
+      region_code: "320571",
       is_enabled: true,
     },
   };
   const removedDocs = new Set<string>();
+  const rawPdfMissing = new Set<string>();
   const hit: EvidenceClauseHit = {
     citation_index: 1,
     clause_id: SAMPLE_CLAUSE_ID,
@@ -87,9 +111,24 @@ export function createFakeServer() {
     locator: { page: 41, bbox: [0.1, 0.2, 0.88, 0.35], rot: 0, coord_origin: "TOPLEFT" },
     normative_digest: "4f8c9b2e1a7d3056c2b1e9087a654321",
     verification_state: "AUTO_PARSED",
+    is_muted: false,
     reader_deeplink_url: "http://127.0.0.1:18765/workbench/reader?clause_id=doc_gb50016_2014%3A%3Acl_3_4_1",
   };
   const clauses: Record<string, EvidenceClauseHit> = { [hit.anchor_uri]: hit, [hit.clause_id]: hit };
+  const artifacts: Record<string, { body: Uint8Array | string; contentType: string }> = {
+    "doc_gb50016_2014::cl_3_4_1::fig_0": {
+      body: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      contentType: "image/png",
+    },
+    art_office_preview_demo: {
+      body: "<!doctype html><html><body><h1>Word 制度预览</h1><p>动火作业审批流程</p></body></html>",
+      contentType: "text/html; charset=utf-8",
+    },
+    art_reconstructed_p41: {
+      body: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      contentType: "image/png",
+    },
+  };
   const enterprises: Record<string, Record<string, unknown>> = {
     "ent-a": {
       enterprise_id: "ent-a",
@@ -100,7 +139,26 @@ export function createFakeServer() {
       is_active: true,
     },
   };
-  const notes: Record<string, Record<string, unknown>> = {};
+  const notes: Record<string, NoteRecord> = {};
+  const sandbox: SandboxStatusResponse = {
+    session_count: 0,
+    doc_count: 0,
+    slice_count: 0,
+    nearest_expire_ts: null,
+    ttl_seconds: 86400,
+  };
+  let hostPicker: HostPickPathsResponse = {
+    supported: false,
+    paths: [],
+    reason: "FakeServer headless environment",
+  };
+  let restoreResult: BackupRestoreResponse = {
+    restored: true,
+    enterprises: 2,
+    notes: 5,
+    override_ops: 3,
+    replayed_clauses: 3,
+  };
   const calls: RecordedCall[] = [];
   let seq = 0;
   const nextId = (p: string) => `${p}-${(++seq).toString(16).padStart(6, "0")}`;
@@ -109,7 +167,22 @@ export function createFakeServer() {
     new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
   const err = (status: number, detail: unknown) => json({ detail }, status);
 
-  async function handle(method: string, path: string, q: URLSearchParams, body: unknown): Promise<Response> {
+  function flagNotesForTokens(tokens: Set<string>, hint: string) {
+    for (const [nid, note] of Object.entries(notes)) {
+      const uris = note.bookmarked_uris ?? [];
+      if (uris.some((uri) => [...tokens].some((tok) => tok && uri.includes(tok)))) {
+        notes[nid] = { ...note, has_doc_change_alert: true, change_alert_hint: hint };
+      }
+    }
+  }
+
+  async function handle(
+    method: string,
+    path: string,
+    q: URLSearchParams,
+    body: unknown,
+    rawBody?: BodyInit | null,
+  ): Promise<Response> {
     const seg = (re: RegExp): string | null => {
       const r = re.exec(path);
       return r ? decodeURIComponent(r[1] ?? "") : null;
@@ -121,17 +194,45 @@ export function createFakeServer() {
     const docId = seg(/^\/api\/v1\/docs\/([^/]+)$/);
     const muteClauseId = seg(/^\/api\/v1\/clauses\/([^/]+)\/mute$/);
     const artifactId = seg(/^\/api\/v1\/reader\/artifacts\/([^/]+)$/);
+    const rawPdfDocId = seg(/^\/api\/v1\/reader\/raw-pdf\/([^/]+)$/);
     const activateId = seg(/^\/api\/v1\/enterprises\/([^/]+)\/activate$/);
+
     if (method === "POST" && path === "/api/v1/host/pick-paths") {
-      return json({ supported: false, paths: [], reason: "FakeServer headless environment" });
+      return json(hostPicker);
     }
     if (method === "POST" && path === "/api/v1/ingest/batch") {
-      const b = body as { folder_or_file_paths: string[]; doc_role?: string; enterprise_id?: string | null; replace_doc_id?: string | null };
+      const b = body as {
+        folder_or_file_paths: string[];
+        doc_role?: string;
+        enterprise_id?: string | null;
+        replace_doc_id?: string | null;
+      };
       if (b.doc_role === "CORP_ACTIVE_RULE" && !b.enterprise_id) return err(400, "CORP_ACTIVE_RULE 必须指定归属 enterprise_id");
-      if (b.replace_doc_id && b.folder_or_file_paths.length !== 1) return err(400, "replace_doc_id 非空时仅允许单文件入库");
+      if (b.replace_doc_id) {
+        if (b.folder_or_file_paths.length !== 1) return err(400, "replace_doc_id 非空时仅允许单文件入库");
+        if (!docs[b.replace_doc_id]) return err(404, `replace_doc_id not found: ${b.replace_doc_id}`);
+        const tokens = new Set<string>([b.replace_doc_id]);
+        for (const c of new Set(Object.values(clauses))) {
+          if (c.doc_id === b.replace_doc_id && c.validity_status === "ACTIVE") {
+            c.validity_status = "SUPERSEDED";
+            tokens.add(c.clause_id);
+            tokens.add(c.anchor_uri);
+          }
+        }
+        flagNotesForTokens(tokens, `关联文档 ${b.replace_doc_id} 已上传新版替换`);
+      }
       const job_id = nextId("job");
       const n = b.folder_or_file_paths.length;
-      jobs[job_id] = { job_id, total_files: n, auto_passed_files: n, low_conf_warn_files: 0, failed_files: 0, job_status: "COMPLETED" };
+      jobs[job_id] = {
+        job_id,
+        total_files: n,
+        auto_passed_files: n,
+        low_conf_warn_files: 0,
+        failed_files: 0,
+        peak_gpu_memory_mb: 1024,
+        total_elapsed_ms: 800,
+        job_status: "COMPLETED",
+      };
       return json(jobs[job_id]);
     }
     if (method === "GET" && jobId !== null) {
@@ -145,22 +246,28 @@ export function createFakeServer() {
     if (method === "GET" && reconstructId !== null) {
       const a = anomalies[reconstructId];
       if (!a) return err(404, "alert_id not found");
+      const extra = reconstructExtras[reconstructId] ?? {};
       return json({
         item: a,
         raw_pdf_url: `/api/v1/reader/raw-pdf/${a.doc_id}`,
-        crop_image_url: `/api/v1/ocr-review/${reconstructId}/crop.png`,
-        reconstructed_image_url: null,
-        overlays: [],
+        crop_image_url: extra.crop_image_url !== undefined ? extra.crop_image_url : `/api/v1/ocr-review/${reconstructId}/crop.png`,
+        reconstructed_image_url: extra.reconstructed_image_url ?? null,
+        overlays: extra.overlays ?? [],
       });
     }
     if (method === "GET" && cropId !== null) {
-      if (!anomalies[cropId]) return err(404, "alert_id not found");
-      return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), { status: 200, headers: { "Content-Type": "image/png" } });
+      if (!anomalies[cropId] || cropAvailable[cropId] === false) return err(404, "crop image not found");
+      return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), {
+        status: 200,
+        headers: { "Content-Type": "image/png" },
+      });
     }
     if (method === "POST" && resolveId !== null) {
       const id = resolveId;
       const action = q.get("action");
-      if (action !== "FIXED" && action !== "IGNORED") return err(422, [{ loc: ["query", "action"], msg: "Field required", type: "missing" }]);
+      if (action !== "FIXED" && action !== "IGNORED") {
+        return err(422, [{ loc: ["query", "action"], msg: "Field required", type: "missing" }]);
+      }
       const a = anomalies[id];
       if (!a) return err(404, "alert_id not found");
       a.review_status = action;
@@ -179,9 +286,18 @@ export function createFakeServer() {
     }
     if (method === "DELETE" && docId !== null) {
       const id = docId;
-      if (!docs[id]) return err(404, "doc_id not found");
+      const d = docs[id];
+      if (!d) return err(404, "doc_id not found");
       delete docs[id];
       removedDocs.add(id);
+      const tokens = new Set<string>([id, String(d.norm_std_code ?? "")]);
+      for (const c of new Set(Object.values(clauses))) {
+        if (c.doc_id === id) {
+          tokens.add(c.clause_id);
+          tokens.add(c.anchor_uri);
+        }
+      }
+      flagNotesForTokens(tokens, `关联源文档《${String(d.title ?? id)}》已由用户移除`);
       return json({ deleted: true, deleted_doc_id: id, tombstone_recorded: true });
     }
     if (method === "PATCH" && muteClauseId !== null) {
@@ -192,17 +308,29 @@ export function createFakeServer() {
       return json({ clause_id: c.clause_id, doc_id: c.doc_id, is_muted: b.is_muted });
     }
     if (method === "GET" && artifactId !== null) {
-      return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), { status: 200, headers: { "Content-Type": "image/png" } });
+      const art = artifacts[artifactId];
+      if (!art) return err(404, `Artifact not found: ${artifactId}`);
+      const payload = typeof art.body === "string" ? art.body : new Uint8Array(art.body);
+      return new Response(payload, { status: 200, headers: { "Content-Type": art.contentType } });
     }
     if (method === "GET" && path === "/api/v1/reader/clause") {
       const key = q.get("anchor_uri") || q.get("clause_id");
       if (!key) return err(400, "Either anchor_uri or clause_id is required");
       const c = clauses[key];
       if (!c) return err(404, "clause not found");
-      if (removedDocs.has(c.doc_id)) return json({ status: "SOURCE_REMOVED_BY_USER", friendly_message: "该源文档已由用户移除。", clause: null, raw_pdf_url: null });
-      return json({ status: "OK", friendly_message: "", clause: c, raw_pdf_url: `/api/v1/reader/raw-pdf/${c.doc_id}` });
+      if (removedDocs.has(c.doc_id)) {
+        return json({
+          status: "SOURCE_REMOVED_BY_USER",
+          friendly_message: "该源文档已由用户移除。",
+          clause: null,
+          raw_pdf_url: null,
+        });
+      }
+      const rawPdfUrl = rawPdfMissing.has(c.doc_id) ? null : `/api/v1/reader/raw-pdf/${c.doc_id}`;
+      return json({ status: "OK", friendly_message: "", clause: c, raw_pdf_url: rawPdfUrl });
     }
-    if (method === "GET" && path.startsWith("/api/v1/reader/raw-pdf/")) {
+    if (method === "GET" && rawPdfDocId !== null) {
+      if (rawPdfMissing.has(rawPdfDocId)) return err(404, "raw pdf unavailable");
       return new Response(new Uint8Array([0x25, 0x50, 0x44, 0x46]), { status: 200, headers: { "Content-Type": "application/pdf" } });
     }
     if (method === "POST" && path === "/api/v1/reader/hotfix") {
@@ -212,6 +340,16 @@ export function createFakeServer() {
       if (!c) return err(404, "clause not found");
       c.body_text = b.patched_text;
       c.verification_state = "HUMAN_VERIFIED";
+      // Match Track A InPlaceHotfixEngine: auto-resolve pending OCR alerts on this clause/page.
+      const pageNo = typeof c.locator?.page === "number" ? c.locator.page : undefined;
+      for (const al of Object.values(anomalies)) {
+        if (
+          al.review_status === "PENDING" &&
+          (al.owner_clause_id === c.clause_id || (al.doc_id === c.doc_id && pageNo !== undefined && al.page_no === pageNo))
+        ) {
+          al.review_status = "FIXED";
+        }
+      }
       return json({ status: "SYNCED", clause_id: c.clause_id, anchor_uri: c.anchor_uri });
     }
     if (method === "GET" && path === "/api/v1/enterprises") return json(Object.values(enterprises));
@@ -219,7 +357,14 @@ export function createFakeServer() {
       const b = body as Record<string, unknown>;
       const eid = (b.enterprise_id as string | null) || nextId("ent");
       const { enterprise_id: _drop, ...rest } = b;
-      enterprises[eid] = { enterprise_id: eid, is_active: false, industry_tag: "", background_note: "", ...rest };
+      const prev = enterprises[eid];
+      enterprises[eid] = {
+        enterprise_id: eid,
+        is_active: prev ? Boolean(prev.is_active) : false,
+        industry_tag: "",
+        background_note: "",
+        ...rest,
+      };
       return json(enterprises[eid]);
     }
     if (method === "POST" && activateId !== null) {
@@ -234,28 +379,50 @@ export function createFakeServer() {
     }
     if (method === "PUT" && path === "/api/v1/notes") {
       const b = body as Record<string, unknown>;
-      const scope = (b.scope_type as string) ?? "ENTERPRISE_PRIVATE";
+      const scope = ((b.scope_type as NoteRecord["scope_type"]) ?? "ENTERPRISE_PRIVATE");
       if (scope === "ENTERPRISE_PRIVATE" && !b.enterprise_id) return err(400, "企业私有笔记必须绑定 enterprise_id");
       const nid = (b.note_id as string | null) || nextId("note");
-      const { note_id: _drop, ...rest } = b;
-      notes[nid] = { note_id: nid, scope_type: scope, enterprise_id: null, todo_status: "NONE", bookmarked_uris: [], ...rest };
-      return json(notes[nid]);
+      const prev = notes[nid];
+      const ack = Boolean(b.ack_change_alert);
+      const hasAlert = ack || !prev ? false : Boolean(prev.has_doc_change_alert);
+      const alertHint = ack || !prev ? "" : (prev.change_alert_hint ?? "");
+      const rec: NoteRecord = {
+        note_id: nid,
+        scope_type: scope,
+        enterprise_id: scope === "ENTERPRISE_PRIVATE" ? (b.enterprise_id as string | null) : null,
+        note_content: String(b.note_content ?? ""),
+        todo_status: (b.todo_status as NoteRecord["todo_status"]) ?? "NONE",
+        bookmarked_uris: Array.isArray(b.bookmarked_uris) ? (b.bookmarked_uris as string[]) : [],
+        has_doc_change_alert: hasAlert,
+        change_alert_hint: alertHint,
+      };
+      notes[nid] = rec;
+      return json(rec);
     }
     if (method === "POST" && path === "/api/v1/backup/export") {
       const scope = q.get("scope") ?? "PERSONAL_GENERAL_ONLY";
-      const name = scope === "PERSONAL_GENERAL_ONLY" ? "rag8_personal_general.zip" : `rag8_full_${q.get("enterprise_id") || "all"}.zip`;
+      const name =
+        scope === "PERSONAL_GENERAL_ONLY" ? "rag8_personal_general.zip" : `rag8_full_${q.get("enterprise_id") || "all"}.zip`;
       return new Response(new Uint8Array([0x50, 0x4b, 0x03, 0x04]), {
         status: 200,
         headers: { "Content-Type": "application/zip", "Content-Disposition": `attachment; filename="${name}"` },
       });
     }
     if (method === "POST" && path === "/api/v1/backup/restore") {
-      return json({ restored: true, enterprises: 0, notes: 1, override_ops: 0, replayed_clauses: 0 });
+      if (!rawBody) return err(400, "Empty backup archive body");
+      return json(restoreResult);
     }
     if (method === "GET" && path === "/api/v1/sandbox/status") {
-      return json({ session_count: 0, doc_count: 0, slice_count: 0, nearest_expire_ts: null, ttl_seconds: 86400 });
+      return json({ ...sandbox });
     }
-    if (method === "POST" && path === "/api/v1/sandbox/purge") return json({ purged: true, purged_docs: 0 });
+    if (method === "POST" && path === "/api/v1/sandbox/purge") {
+      const purged_docs = sandbox.doc_count;
+      sandbox.session_count = 0;
+      sandbox.doc_count = 0;
+      sandbox.slice_count = 0;
+      sandbox.nearest_expire_ts = null;
+      return json({ purged: true, purged_docs });
+    }
     return err(404, "Not Found");
   }
 
@@ -263,14 +430,34 @@ export function createFakeServer() {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url, "http://local.test");
     const method = (init?.method ?? "GET").toUpperCase();
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
-    calls.push({ method, path: url.pathname, query: url.searchParams, body });
-    return handle(method, url.pathname, url.searchParams, body);
+    const rawBody = init?.body ?? null;
+    calls.push({ method, path: url.pathname, query: url.searchParams, body, rawBody });
+    return handle(method, url.pathname, url.searchParams, body, rawBody);
   };
 
   return {
     fetch: fetchImpl as typeof fetch,
     calls,
-    state: { jobs, anomalies, docs, removedDocs, clauses, enterprises, notes },
+    setHostPicker(next: HostPickPathsResponse) {
+      hostPicker = next;
+    },
+    setRestoreResult(next: BackupRestoreResponse) {
+      restoreResult = next;
+    },
+    state: {
+      jobs,
+      anomalies,
+      cropAvailable,
+      reconstructExtras,
+      docs,
+      removedDocs,
+      rawPdfMissing,
+      clauses,
+      artifacts,
+      enterprises,
+      notes,
+      sandbox,
+    },
   };
 }
 
