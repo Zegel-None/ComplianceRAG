@@ -17,7 +17,7 @@ from contracts.py.models import EvidenceClauseHit
 
 from .adapters.base import cn_numeral_to_int
 from .hashing import build_clause_anchor_uri, normalize_std_code_safe
-from .lance_index import _BILINGUAL_CONCEPT_PAIRS
+from .lance_index import _BILINGUAL_CONCEPT_PAIRS, ensure_jieba_ready
 from .sqlite_kb import SqliteKbStore
 
 STD_QUERY_RE = re.compile(
@@ -39,7 +39,8 @@ _AUTHORITY_BOOST = {
 
 
 def make_reader_deeplink(anchor_uri: str, workbench_port: int = 18765) -> str:
-    return f"http://127.0.0.1:{workbench_port}/reader?uri={quote(anchor_uri, safe='')}"
+    # Contract (PRD 06 / mock_server / Track C reader / Track B CitationPostChecker): /workbench/reader?anchor_uri=...
+    return f"http://127.0.0.1:{workbench_port}/workbench/reader?anchor_uri={quote(anchor_uri, safe='')}"
 
 
 def parse_query_identifiers(query: str) -> tuple[list[str], list[str], list[str]]:
@@ -61,6 +62,7 @@ def extract_query_tokens(query: str) -> list[str]:
         if any("\u4e00" <= c <= "\u9fff" for c in seg):
             if len(seg) <= 6:
                 out.append(seg)
+            ensure_jieba_ready()
             for w in jieba.cut_for_search(seg):
                 if len(w.strip()) >= 2:
                     out.append(w.strip())
@@ -144,35 +146,39 @@ def assemble_evidence_hit(
     locator = json.loads(str(rec.get("locator_json") or "{}"))
 
     cross_refs: list[str] = []
-    for r in kb.conn.execute(
-        "SELECT dst_norm_code, dst_clause_path FROM citations WHERE src_clause_id = ?", (cid,)
-    ).fetchall():
-        d_code, d_path = str(r["dst_norm_code"] or ""), str(r["dst_clause_path"] or "")
-        target = kb.conn.execute(
-            "SELECT c.anchor_uri FROM clauses c JOIN documents d ON c.doc_id = d.doc_id "
-            "WHERE d.norm_std_code = ? AND c.clause_path = ? ORDER BY c.validity_status ASC LIMIT 1",
-            (d_code, d_path),
-        ).fetchone()
-        if target:
-            cross_refs.append(str(target["anchor_uri"]))
-        elif d_code and d_path:
-            cross_refs.append(
-                build_clause_anchor_uri(
-                    corpus_layer="L2",
-                    norm_std_code=d_code,
-                    version_tag="v1",
-                    clause_path=d_path,
-                    locator_type="pdf_bbox",
-                    locator={"page": 1, "bbox": [0.0, 0.0, 1.0, 1.0]},
+    with kb.lock:
+        cit_rows = kb.conn.execute(
+            "SELECT dst_norm_code, dst_clause_path FROM citations WHERE src_clause_id = ?", (cid,)
+        ).fetchall()
+        for r in cit_rows:
+            d_code, d_path = str(r["dst_norm_code"] or ""), str(r["dst_clause_path"] or "")
+            target = kb.conn.execute(
+                "SELECT c.anchor_uri FROM clauses c JOIN documents d ON c.doc_id = d.doc_id "
+                "WHERE d.norm_std_code = ? AND c.clause_path = ? ORDER BY c.validity_status ASC LIMIT 1",
+                (d_code, d_path),
+            ).fetchone()
+            if target:
+                cross_refs.append(str(target["anchor_uri"]))
+            elif d_code and d_path:
+                cross_refs.append(
+                    build_clause_anchor_uri(
+                        corpus_layer="L2",
+                        norm_std_code=d_code,
+                        version_tag="v1",
+                        clause_path=d_path,
+                        locator_type="pdf_bbox",
+                        locator={"page": 1, "bbox": [0.0, 0.0, 1.0, 1.0]},
+                    )
                 )
-            )
+
+        fig_rows = kb.conn.execute(
+            "SELECT artifact_id, rel_path, page_no, locator_json, metadata_json FROM artifacts "
+            "WHERE owner_clause_id = ? AND artifact_kind = 'figure'",
+            (cid,),
+        ).fetchall()
 
     figures: list[dict[str, Any]] = []
-    for r in kb.conn.execute(
-        "SELECT artifact_id, rel_path, page_no, locator_json, metadata_json FROM artifacts "
-        "WHERE owner_clause_id = ? AND artifact_kind = 'figure'",
-        (cid,),
-    ).fetchall():
+    for r in fig_rows:
         loc = json.loads(str(r["locator_json"] or "{}"))
         meta = json.loads(str(r["metadata_json"] or "{}"))
         pg = int(r["page_no"] or loc.get("page", 1))

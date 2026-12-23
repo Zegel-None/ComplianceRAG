@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MIT
+"""RAG-8 integration server: one local process hosting Track A KB, Track B MCP/sandbox and Track C workbench."""
+
+from .app import create_app
+from .settings import IntegrationSettings
+
+__all__ = ["IntegrationSettings", "create_app"]

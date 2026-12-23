@@ -45,23 +45,55 @@ class HybridKbSearchEngine:
         self.workbench_port = workbench_port
         self.rerank_url = rerank_url or os.environ.get("RAG8_RERANK_URL")
 
+    def _build_enterprise_summary(
+        self,
+        active_ent: dict[str, Any] | None,
+        eff_ent_id: str | None,
+        ent_region: str,
+        ancestor_chain: list[str],
+    ) -> dict[str, Any] | None:
+        if not active_ent:
+            return None
+        visible_notes = [
+            {
+                "note_id": str(n["note_id"]),
+                "scope_type": str(n["scope_type"]),
+                "enterprise_id": n.get("enterprise_id"),
+                "note_content": str(n["note_content"]),
+                "todo_status": str(n.get("todo_status") or "NONE"),
+                "bookmarked_uris": list(n.get("bookmarked_uris") or []),
+                "has_doc_change_alert": bool(n.get("has_doc_change_alert", 0)),
+                "change_alert_hint": str(n.get("change_alert_hint") or ""),
+                "updated_at": int(n.get("updated_at") or 0),
+            }
+            for n in self.kb.list_bookmark_notes(eff_ent_id)
+        ]
+        open_todos = [n for n in visible_notes if n["todo_status"] == "OPEN_TODO"]
+        return {
+            "enterprise_id": str(active_ent["enterprise_id"]),
+            "enterprise_name": str(active_ent["enterprise_name"]),
+            "region_code": ent_region,
+            "industry_tag": str(active_ent.get("industry_tag") or ""),
+            "background_note": str(active_ent.get("background_note") or ""),
+            "region_ancestor_chain": ancestor_chain,
+            "open_todos": open_todos,
+            "recent_notes": visible_notes[:20],
+        }
+
     def search(self, req: SearchKbRequest) -> SearchKbResponse:
         active_ent = self._resolve_enterprise(req.enterprise_id)
         eff_ent_id = str(active_ent["enterprise_id"]) if active_ent else req.enterprise_id
         ent_region = str(active_ent["region_code"]) if active_ent else "CN"
         ancestor_chain = expand_region_ancestors(ent_region)
-        ent_summary = (
-            {
-                "enterprise_id": str(active_ent["enterprise_id"]),
-                "enterprise_name": str(active_ent["enterprise_name"]),
-                "region_code": ent_region,
-                "industry_tag": str(active_ent.get("industry_tag") or ""),
-                "region_ancestor_chain": ancestor_chain,
-            }
-            if active_ent
-            else None
-        )
+        ent_summary = self._build_enterprise_summary(active_ent, eff_ent_id, ent_region, ancestor_chain)
         has_intl = self._check_has_intl_stds()
+
+        if req.query == "__CONTEXT_PING__":
+            return SearchKbResponse(
+                active_enterprise_summary=ent_summary,
+                has_intl_stds_in_kb=has_intl,
+                extra_meta={"region_ancestor_chain": ancestor_chain, "context_ping": True},
+            )
 
         score_map: dict[str, dict[str, float]] = {}
         explicit_repealed_allow: set[str] = set()
@@ -187,16 +219,18 @@ class HybridKbSearchEngine:
 
     def _resolve_enterprise(self, enterprise_id: str | None) -> dict[str, Any] | None:
         if enterprise_id:
-            row = self.kb.conn.execute(
-                "SELECT * FROM enterprises WHERE enterprise_id = ?", (enterprise_id,)
-            ).fetchone()
+            with self.kb.lock:
+                row = self.kb.conn.execute(
+                    "SELECT * FROM enterprises WHERE enterprise_id = ?", (enterprise_id,)
+                ).fetchone()
             return dict(row) if row else None
         return self.kb.get_active_enterprise()
 
     def _check_has_intl_stds(self) -> bool:
-        rows = self.kb.conn.execute(
-            "SELECT region_code, language, norm_std_code FROM documents LIMIT 500"
-        ).fetchall()
+        with self.kb.lock:
+            rows = self.kb.conn.execute(
+                "SELECT region_code, language, norm_std_code FROM documents LIMIT 500"
+            ).fetchall()
         return any(is_international_doc(r["region_code"], r["language"], str(r["norm_std_code"])) for r in rows)
 
     @staticmethod
@@ -212,68 +246,70 @@ class HybridKbSearchEngine:
         include_superseded: bool,
     ) -> None:
         std_codes, clause_paths, cas_list = parse_query_identifiers(query)
-        for sc in std_codes:
-            if clause_paths:
+        with self.kb.lock:
+            for sc in std_codes:
+                if clause_paths:
+                    ph = ",".join("?" * len(clause_paths))
+                    rows = self.kb.conn.execute(
+                        f"SELECT c.clause_id, c.validity_status FROM clauses c JOIN documents d ON c.doc_id = d.doc_id "
+                        f"WHERE (d.norm_std_code = ? OR d.norm_std_code LIKE ?) AND c.clause_path IN ({ph})",
+                        (sc, f"{sc}%", *clause_paths),
+                    ).fetchall()
+                else:
+                    rows = self.kb.conn.execute(
+                        "SELECT c.clause_id, c.validity_status FROM clauses c JOIN documents d ON c.doc_id = d.doc_id "
+                        "WHERE d.norm_std_code = ? OR d.norm_std_code LIKE ? LIMIT 25",
+                        (sc, f"{sc}%"),
+                    ).fetchall()
+                has_active = any(str(r["validity_status"]) == "ACTIVE" for r in rows)
+                for r in rows:
+                    cid = str(r["clause_id"])
+                    self._bump(score_map, cid, "exact", 1.0 if clause_paths else 0.85)
+                    if not include_superseded and not has_active:
+                        explicit_repealed_allow.add(cid)
+
+            if clause_paths and not std_codes:
                 ph = ",".join("?" * len(clause_paths))
-                rows = self.kb.conn.execute(
-                    f"SELECT c.clause_id, c.validity_status FROM clauses c JOIN documents d ON c.doc_id = d.doc_id "
-                    f"WHERE (d.norm_std_code = ? OR d.norm_std_code LIKE ?) AND c.clause_path IN ({ph})",
-                    (sc, f"{sc}%", *clause_paths),
-                ).fetchall()
-            else:
-                rows = self.kb.conn.execute(
-                    "SELECT c.clause_id, c.validity_status FROM clauses c JOIN documents d ON c.doc_id = d.doc_id "
-                    "WHERE d.norm_std_code = ? OR d.norm_std_code LIKE ? LIMIT 25",
-                    (sc, f"{sc}%"),
-                ).fetchall()
-            has_active = any(str(r["validity_status"]) == "ACTIVE" for r in rows)
-            for r in rows:
-                cid = str(r["clause_id"])
-                self._bump(score_map, cid, "exact", 1.0 if clause_paths else 0.85)
-                if not include_superseded and not has_active:
-                    explicit_repealed_allow.add(cid)
+                for r in self.kb.conn.execute(
+                    f"SELECT clause_id FROM clauses WHERE clause_path IN ({ph}) LIMIT 30", clause_paths
+                ).fetchall():
+                    self._bump(score_map, str(r["clause_id"]), "exact", 0.8)
 
-        if clause_paths and not std_codes:
-            ph = ",".join("?" * len(clause_paths))
-            for r in self.kb.conn.execute(
-                f"SELECT clause_id FROM clauses WHERE clause_path IN ({ph}) LIMIT 30", clause_paths
-            ).fetchall():
-                self._bump(score_map, str(r["clause_id"]), "exact", 0.8)
-
-        for cas in cas_list:
-            for r in self.kb.conn.execute(
-                "SELECT c.clause_id FROM clauses c JOIN documents d ON c.doc_id = d.doc_id "
-                "WHERE d.doc_subject_meta_json LIKE ? OR c.body_text LIKE ? LIMIT 30",
-                (f"%{cas}%", f"%{cas}%"),
-            ).fetchall():
-                self._bump(score_map, str(r["clause_id"]), "exact", 0.95)
+            for cas in cas_list:
+                for r in self.kb.conn.execute(
+                    "SELECT c.clause_id FROM clauses c JOIN documents d ON c.doc_id = d.doc_id "
+                    "WHERE d.doc_subject_meta_json LIKE ? OR c.body_text LIKE ? LIMIT 30",
+                    (f"%{cas}%", f"%{cas}%"),
+                ).fetchall():
+                    self._bump(score_map, str(r["clause_id"]), "exact", 0.95)
 
     def _recall_fts_and_lexical(
         self, query: str, score_map: dict[str, dict[str, float]], *, limit: int
     ) -> None:
         tokens = extract_query_tokens(query)
         trigram_terms = [t for t in tokens if len(t) >= 3 and '"' not in t][:8]
-        if trigram_terms:
-            fts_expr = " OR ".join(f'"{t}"' for t in trigram_terms)
-            with contextlib.suppress(sqlite3.OperationalError):
-                rows = self.kb.conn.execute(
-                    "SELECT clause_id, bm25(probes_fts_trigram) AS rk FROM probes_fts_trigram "
-                    "WHERE probes_fts_trigram MATCH ? ORDER BY rk LIMIT ?",
-                    (fts_expr, limit),
-                ).fetchall()
-                for idx, r in enumerate(rows):
-                    self._bump(score_map, str(r["clause_id"]), "lex", max(0.25, 0.9 - idx * 0.015))
+        with self.kb.lock:
+            if trigram_terms:
+                fts_expr = " OR ".join(f'"{t}"' for t in trigram_terms)
+                with contextlib.suppress(sqlite3.OperationalError):
+                    rows = self.kb.conn.execute(
+                        "SELECT clause_id, bm25(probes_fts_trigram) AS rk FROM probes_fts_trigram "
+                        "WHERE probes_fts_trigram MATCH ? ORDER BY rk LIMIT ?",
+                        (fts_expr, limit),
+                    ).fetchall()
+                    for idx, r in enumerate(rows):
+                        self._bump(score_map, str(r["clause_id"]), "lex", max(0.25, 0.9 - idx * 0.015))
 
-        short_terms = [t for t in tokens if len(t) >= 2][:10]
-        if short_terms:
-            conds = " OR ".join("text_clean LIKE ?" for _ in short_terms)
-            params = [f"%{t}%" for t in short_terms] + [limit]
-            for r in self.kb.conn.execute(
-                f"SELECT clause_id, text_clean FROM search_probes WHERE {conds} LIMIT ?", params
-            ).fetchall():
-                txt_low = str(r["text_clean"]).lower()
-                hits = sum(1 for t in short_terms if t.lower() in txt_low)
-                self._bump(score_map, str(r["clause_id"]), "lex", min(0.95, 0.22 * hits))
+            short_terms = [t for t in tokens if len(t) >= 2][:10]
+            if short_terms:
+                conds = " OR ".join("text_clean LIKE ?" for _ in short_terms)
+                params = [f"%{t}%" for t in short_terms] + [limit]
+                for r in self.kb.conn.execute(
+                    f"SELECT clause_id, text_clean FROM search_probes WHERE {conds} LIMIT ?", params
+                ).fetchall():
+                    txt_low = str(r["text_clean"]).lower()
+                    hits = sum(1 for t in short_terms if t.lower() in txt_low)
+                    self._bump(score_map, str(r["clause_id"]), "lex", min(0.95, 0.22 * hits))
 
     def _recall_dense_vectors(
         self,
@@ -292,12 +328,13 @@ class HybridKbSearchEngine:
 
     def _fetch_candidate_cards(self, clause_ids: list[str]) -> list[dict[str, Any]]:
         ph = ",".join("?" * len(clause_ids))
-        rows = self.kb.conn.execute(
-            f"SELECT c.*, d.title AS doc_title, d.std_code_raw, d.norm_std_code, d.version_tag, "
-            f"d.doc_role, d.enterprise_id, d.genre_adapter, d.language, d.region_code, d.authority_tier "
-            f"FROM clauses c JOIN documents d ON c.doc_id = d.doc_id WHERE c.clause_id IN ({ph})",
-            clause_ids,
-        ).fetchall()
+        with self.kb.lock:
+            rows = self.kb.conn.execute(
+                f"SELECT c.*, d.title AS doc_title, d.std_code_raw, d.norm_std_code, d.version_tag, "
+                f"d.doc_role, d.enterprise_id, d.genre_adapter, d.language, d.region_code, d.authority_tier "
+                f"FROM clauses c JOIN documents d ON c.doc_id = d.doc_id WHERE c.clause_id IN ({ph})",
+                clause_ids,
+            ).fetchall()
         return [dict(r) for r in rows]
 
     @staticmethod

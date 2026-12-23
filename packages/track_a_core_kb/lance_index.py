@@ -7,6 +7,7 @@ import hashlib
 import os
 import pathlib
 import re
+import threading
 from typing import Any, Protocol
 
 import httpx
@@ -34,6 +35,18 @@ _BILINGUAL_CONCEPT_PAIRS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("CONCEPT_PPE_CONTROL", ("个体防护", "护目镜", "呼吸器", "手套", "劳保", "ppe", "respirator", "goggles", "gloves")),
 )
 _TOKEN_RE = re.compile(r"[a-z0-9]+(?:[-./][a-z0-9]+)*|[\u4e00-\u9fff]+", re.IGNORECASE)
+_JIEBA_INIT_LOCK = threading.Lock()
+_JIEBA_READY = False
+
+
+def ensure_jieba_ready() -> None:
+    global _JIEBA_READY
+    if _JIEBA_READY:
+        return
+    with _JIEBA_INIT_LOCK:
+        if not _JIEBA_READY:
+            jieba.initialize()
+            _JIEBA_READY = True
 
 
 def build_rag_chunks_schema(embed_dim: int = DEFAULT_EMBED_DIM) -> pa.Schema:
@@ -81,6 +94,8 @@ class UnifiedMultilingualEmbedder:
         self.endpoint_url = endpoint_url or os.environ.get("RAG8_EMBED_URL")
         self.model_name = "Qwen3-Embedding" if self.endpoint_url else f"Qwen3-UnifiedHash-{embed_dim}"
         self.call_count = 0
+        if not self.endpoint_url:
+            ensure_jieba_ready()
 
     def embed_texts(self, texts: list[str]) -> list[list[float]]:
         if not texts:
@@ -103,6 +118,7 @@ class UnifiedMultilingualEmbedder:
         features: list[tuple[str, float]] = []
         for seg in _TOKEN_RE.findall(low):
             if any("\u4e00" <= c <= "\u9fff" for c in seg):
+                ensure_jieba_ready()
                 for w in jieba.cut_for_search(seg):
                     if w.strip():
                         features.append((w, 1.0))
@@ -136,6 +152,7 @@ class LanceProbeIndex:
     ) -> None:
         self.lance_dir = pathlib.Path(lance_dir)
         self.lance_dir.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
         self.embedder = embedder or UnifiedMultilingualEmbedder()
         self.schema = build_rag_chunks_schema(self.embedder.embed_dim)
         self.db = lancedb.connect(str(self.lance_dir))
@@ -163,7 +180,6 @@ class LanceProbeIndex:
                 probes[idx_pos].embedding_model = self.embedder.model_name
 
         chunk_ids = ", ".join(f"'{self._esc(p.chunk_id)}'" for p in probes)
-        self.table.delete(f"chunk_id IN ({chunk_ids})")
         rows = [
             {
                 "chunk_id": p.chunk_id,
@@ -192,19 +208,24 @@ class LanceProbeIndex:
             }
             for p in probes
         ]
-        self.table.add(pa.Table.from_pylist(rows, schema=self.schema))
+        with self._lock:
+            self.table.delete(f"chunk_id IN ({chunk_ids})")
+            self.table.add(pa.Table.from_pylist(rows, schema=self.schema))
         return len(rows)
 
     def replace_clause_probes(self, clause_id: str, new_probes: list[SearchProbeChunk]) -> int:
-        self.table.delete(f"clause_id = '{self._esc(clause_id)}'")
-        return self.upsert_probes(new_probes)
+        with self._lock:
+            self.table.delete(f"clause_id = '{self._esc(clause_id)}'")
+            return self.upsert_probes(new_probes)
 
     def update_clause_status_scalar_only(self, clause_id: str, new_status: str) -> None:
         """Update status scalar in LanceDB with ZERO embedding recomputation."""
-        self.table.update(where=f"clause_id = '{self._esc(clause_id)}'", values={"status": new_status})
+        with self._lock:
+            self.table.update(where=f"clause_id = '{self._esc(clause_id)}'", values={"status": new_status})
 
     def delete_doc_probes(self, doc_id: str) -> None:
-        self.table.delete(f"doc_id = '{self._esc(doc_id)}'")
+        with self._lock:
+            self.table.delete(f"doc_id = '{self._esc(doc_id)}'")
 
     def vector_search(
         self,

@@ -3,8 +3,13 @@
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
 import json
+import os
 import pathlib
+import shutil
+import threading
 from typing import Any, Literal
 
 from contracts.api.routes_stub import (
@@ -54,17 +59,57 @@ class CoreKbService:
         self.kb = SqliteKbStore(self.workspace_dir / db_filename)
         self.lance = LanceProbeIndex(self.workspace_dir / lance_dirname, embedder=embedder)
         self.registry = registry or build_default_adapter_registry()
-        self.ingestor = BatchIngestEngine(self.kb, self.lance, self.registry)
+        self.ingestor = BatchIngestEngine(
+            self.kb, self.lance, self.registry, vault_dir=self.workspace_dir / "vault"
+        )
         self.searcher = HybridKbSearchEngine(self.kb, self.lance, workbench_port=workbench_port)
         self.hotfixer = InPlaceHotfixEngine(self.kb, self.lance)
+        self._ingest_executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="rag8-ingest"
+        )
+        self._job_events: dict[str, threading.Event] = {}
+        self._job_events_lock = threading.Lock()
 
     def close(self) -> None:
+        self._ingest_executor.shutdown(wait=True, cancel_futures=False)
         self.kb.close()
 
     # --- CoreKbProtocol primary contract methods ---
 
     async def start_batch_ingest(self, req: BatchIngestRequest) -> IngestJobStatus:
-        return self.ingestor.run_batch(req)
+        job_id, files = self.ingestor.create_job(req)
+        done_evt = threading.Event()
+        with self._job_events_lock:
+            self._job_events[job_id] = done_evt
+
+        def _worker() -> IngestJobStatus:
+            try:
+                return self.ingestor.execute_job(job_id, files, req)
+            finally:
+                done_evt.set()
+
+        loop = asyncio.get_running_loop()
+        fut = loop.run_in_executor(self._ingest_executor, _worker)
+        fut.add_done_callback(lambda f: f.exception() if not f.cancelled() else None)
+
+        raw_ms = os.environ.get("RAG8_INGEST_SYNC_WAIT_MS", "2500").strip()
+        wait_ms = int(raw_ms) if raw_ms else 2500
+        grace_sec = max(0.0, wait_ms / 1000.0)
+        if grace_sec > 0.0:
+            try:
+                return await asyncio.wait_for(asyncio.shield(fut), timeout=grace_sec)
+            except TimeoutError:
+                return await self.get_ingest_job(job_id)
+        return await self.get_ingest_job(job_id)
+
+    async def wait_for_job(self, job_id: str, timeout: float | None = None) -> IngestJobStatus:
+        with self._job_events_lock:
+            evt = self._job_events.get(job_id)
+        if evt is not None and not evt.is_set():
+            finished = await asyncio.to_thread(evt.wait, timeout)
+            if not finished:
+                raise TimeoutError(f"Timed out waiting for ingest job {job_id}")
+        return await self.get_ingest_job(job_id)
 
     async def get_ingest_job(self, job_id: str) -> IngestJobStatus:
         return self.ingestor.get_job_status(job_id)
@@ -77,7 +122,8 @@ class CoreKbService:
         if only_pending:
             sql += "WHERE q.review_status = 'PENDING' "
         sql += "ORDER BY q.severity_score DESC, q.page_no ASC, q.alert_id ASC"
-        rows = self.kb.conn.execute(sql).fetchall()
+        with self.kb.lock:
+            rows = self.kb.conn.execute(sql).fetchall()
         return [
             OcrAnomalyItem(
                 alert_id=str(r["alert_id"]),
@@ -129,12 +175,14 @@ class CoreKbService:
         scope: BackupExportScope,
         enterprise_id: str | None = None,
     ) -> tuple[str, bytes]:
-        return export_kb_backup_zip(self.kb.conn, scope, enterprise_id)
+        with self.kb.lock:
+            return export_kb_backup_zip(self.kb.conn, scope, enterprise_id)
 
     # --- Lifecycle, Restore, & Workbench integration methods ---
 
     async def restore_backup(self, zip_bytes: bytes) -> dict[str, int]:
-        counts = restore_kb_backup_zip(self.kb.conn, zip_bytes)
+        with self.kb.lock:
+            counts = restore_kb_backup_zip(self.kb.conn, zip_bytes)
         counts["replayed_clauses"] = self.hotfixer.replay_existing_overrides()
         return counts
 
@@ -159,6 +207,10 @@ class CoreKbService:
         if not items:
             raise KeyError(f"alert_id not found: {alert_id}")
         it = items[0]
+        with self.kb.lock:
+            clause_rows = self.kb.conn.execute(
+                "SELECT clause_id, clause_path, body_text, locator_json FROM clauses WHERE doc_id = ?", (it.doc_id,)
+            ).fetchall()
         overlays = [
             {
                 "clause_id": str(r["clause_id"]),
@@ -166,44 +218,47 @@ class CoreKbService:
                 "body_text": str(r["body_text"]),
                 "locator": json.loads(str(r["locator_json"] or "{}")),
             }
-            for r in self.kb.conn.execute(
-                "SELECT clause_id, clause_path, body_text, locator_json FROM clauses WHERE doc_id = ?", (it.doc_id,)
-            ).fetchall()
+            for r in clause_rows
             if int(json.loads(str(r["locator_json"] or "{}")).get("page", 1)) == it.page_no
         ]
         return {"item": it.model_dump(), "raw_pdf_url": f"/api/v1/reader/raw-pdf/{it.doc_id}", "overlays": overlays}
 
     async def resolve_ocr_anomaly(self, alert_id: str, action: Literal["FIXED", "IGNORED"]) -> dict[str, Any]:
-        cur = self.kb.conn.execute("SELECT alert_id FROM quality_alerts WHERE alert_id = ?", (alert_id,)).fetchone()
-        if not cur:
-            raise KeyError(f"alert_id not found: {alert_id}")
-        with self.kb.conn:
-            self.kb.conn.execute("UPDATE quality_alerts SET review_status = ? WHERE alert_id = ?", (action, alert_id))
+        with self.kb.lock:
+            cur = self.kb.conn.execute("SELECT alert_id FROM quality_alerts WHERE alert_id = ?", (alert_id,)).fetchone()
+            if not cur:
+                raise KeyError(f"alert_id not found: {alert_id}")
+            with self.kb.conn:
+                self.kb.conn.execute("UPDATE quality_alerts SET review_status = ? WHERE alert_id = ?", (action, alert_id))
         return {"alert_id": alert_id, "review_status": action}
 
     async def list_kb_docs(self, enterprise_id: str | None = None) -> list[dict[str, Any]]:
-        if enterprise_id:
-            rows = self.kb.conn.execute(
-                "SELECT * FROM documents WHERE enterprise_id IS NULL OR enterprise_id = ? ORDER BY updated_at DESC",
-                (enterprise_id,),
-            ).fetchall()
-        else:
-            rows = self.kb.conn.execute("SELECT * FROM documents ORDER BY updated_at DESC").fetchall()
-        return [dict(r) for r in rows]
+        with self.kb.lock:
+            if enterprise_id:
+                rows = self.kb.conn.execute(
+                    "SELECT * FROM documents WHERE enterprise_id IS NULL OR enterprise_id = ? ORDER BY updated_at DESC",
+                    (enterprise_id,),
+                ).fetchall()
+            else:
+                rows = self.kb.conn.execute("SELECT * FROM documents ORDER BY updated_at DESC").fetchall()
+            return [dict(r) for r in rows]
 
     async def delete_kb_doc(self, doc_id: str) -> dict[str, Any]:
         res = self.kb.delete_document_with_tombstone(doc_id)
         self.lance.delete_doc_probes(doc_id)
+        shutil.rmtree(self.workspace_dir / "vault" / doc_id, ignore_errors=True)
         return res
 
     async def lookup_clause_for_reader(self, anchor_uri_or_clause_id: str) -> ReaderLookupResponse:
-        row = self.kb.conn.execute(
-            "SELECT c.*, d.title AS doc_title, d.std_code_raw, d.doc_role, d.enterprise_id, "
-            "d.genre_adapter, d.language, d.region_code, d.authority_tier "
-            "FROM clauses c JOIN documents d ON c.doc_id = d.doc_id "
-            "WHERE c.clause_id = ? OR c.anchor_uri = ? LIMIT 1",
-            (anchor_uri_or_clause_id, anchor_uri_or_clause_id),
-        ).fetchone()
+        with self.kb.lock:
+            row = self.kb.conn.execute(
+                # Same projection as HybridKbSearchEngine._fetch_candidate_cards (assemble_evidence_hit needs norm_std_code)
+                "SELECT c.*, d.title AS doc_title, d.std_code_raw, d.norm_std_code, d.version_tag, "
+                "d.doc_role, d.enterprise_id, d.genre_adapter, d.language, d.region_code, d.authority_tier "
+                "FROM clauses c JOIN documents d ON c.doc_id = d.doc_id "
+                "WHERE c.clause_id = ? OR c.anchor_uri = ? LIMIT 1",
+                (anchor_uri_or_clause_id, anchor_uri_or_clause_id),
+            ).fetchone()
         if row:
             rec = dict(row)
             hit = self.searcher.assemble_single_clause_hit(rec, enterprise_id=rec.get("enterprise_id"))
@@ -211,15 +266,16 @@ class CoreKbService:
 
         # Check tombstone_docs for friendly degradation instead of 500/404 crash (BM-07)
         doc_prefix = anchor_uri_or_clause_id.split("::", 1)[0]
-        tomb = self.kb.conn.execute(
-            "SELECT doc_id, title, norm_std_code FROM tombstone_docs WHERE doc_id = ?", (doc_prefix,)
-        ).fetchone()
-        if not tomb and anchor_uri_or_clause_id.startswith("omega://"):
-            for tr in self.kb.conn.execute("SELECT doc_id, title, norm_std_code FROM tombstone_docs").fetchall():
-                nc = str(tr["norm_std_code"] or "")
-                if nc and f"/{nc}@" in anchor_uri_or_clause_id:
-                    tomb = tr
-                    break
+        with self.kb.lock:
+            tomb = self.kb.conn.execute(
+                "SELECT doc_id, title, norm_std_code FROM tombstone_docs WHERE doc_id = ?", (doc_prefix,)
+            ).fetchone()
+            if not tomb and anchor_uri_or_clause_id.startswith("omega://"):
+                for tr in self.kb.conn.execute("SELECT doc_id, title, norm_std_code FROM tombstone_docs").fetchall():
+                    nc = str(tr["norm_std_code"] or "")
+                    if nc and f"/{nc}@" in anchor_uri_or_clause_id:
+                        tomb = tr
+                        break
         if tomb:
             return ReaderLookupResponse(
                 status="SOURCE_REMOVED_BY_USER",
@@ -227,17 +283,30 @@ class CoreKbService:
             )
         raise KeyError(f"Clause not found: {anchor_uri_or_clause_id}")
 
-    async def stream_raw_pdf(self, doc_id: str) -> bytes:
-        row = self.kb.conn.execute("SELECT source_file_path FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
+    def resolve_raw_pdf_path(self, doc_id: str) -> pathlib.Path | None:
+        with self.kb.lock:
+            row = self.kb.conn.execute("SELECT source_file_path FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
         if row and row["source_file_path"]:
             p = pathlib.Path(str(row["source_file_path"]))
-            if p.exists() and p.suffix.lower() == ".pdf":
-                return p.read_bytes()
+            if p.is_file() and p.suffix.lower() == ".pdf":
+                return p
+        vault_doc_dir = self.workspace_dir / "vault" / doc_id
+        if vault_doc_dir.is_dir():
+            for cand in sorted(vault_doc_dir.glob("*.pdf")):
+                if cand.is_file():
+                    return cand
+        return None
+
+    async def stream_raw_pdf(self, doc_id: str) -> pathlib.Path | bytes:
+        pdf_path = self.resolve_raw_pdf_path(doc_id)
+        if pdf_path is not None:
+            return pdf_path
         return _FALLBACK_PDF_BYTES
 
     async def list_enterprises(self) -> list[dict[str, Any]]:
-        rows = self.kb.conn.execute("SELECT * FROM enterprises ORDER BY enterprise_id").fetchall()
-        return [{**dict(r), "is_active": bool(r["is_active"])} for r in rows]
+        with self.kb.lock:
+            rows = self.kb.conn.execute("SELECT * FROM enterprises ORDER BY enterprise_id").fetchall()
+            return [{**dict(r), "is_active": bool(r["is_active"])} for r in rows]
 
     async def upsert_enterprise(self, req: EnterpriseUpsertRequest) -> dict[str, Any]:
         res = self.kb.upsert_enterprise(

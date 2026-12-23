@@ -100,10 +100,14 @@ export function PdfPageView({ data, pageNumber, highlights = [], origin = "TOPLE
         </div>
       ) : null}
       <div
-        className="relative self-start overflow-hidden border border-slate-300 bg-white shadow"
-        style={state.kind === "ready" ? { width: state.width, height: state.height } : { display: "none" }}
+        className="relative w-full overflow-hidden border border-slate-300 bg-white shadow"
+        style={
+          state.kind === "ready"
+            ? { maxWidth: state.width, aspectRatio: `${state.width} / ${state.height}` }
+            : { display: "none" }
+        }
       >
-        <canvas ref={canvasRef} />
+        <canvas ref={canvasRef} className="block h-full w-full" />
         {overlays.map((r) => (
           <div
             key={`${r.left}-${r.top}-${r.width}-${r.height}`}

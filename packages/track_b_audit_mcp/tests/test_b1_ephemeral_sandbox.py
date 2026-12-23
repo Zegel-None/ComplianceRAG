@@ -121,10 +121,11 @@ def test_b1_ttl_auto_physical_erasure_and_manual_purge(tmp_path: pathlib.Path) -
     assert store.get_doc(doc_id) is not None
     assert len(store.list_slices_for_docs([doc_id])) == 2
 
-    # Advance clock past TTL -> automatic physical erasure on access + zero residual secret bytes on disk
+    # Advance clock past TTL -> read methods immediately hide expired rows without VACUUM, sweeper purge erases bytes
     now_box[0] += 3601
     assert store.get_doc(doc_id) is None
     assert store.list_slices_for_docs([doc_id]) == []
+    assert store.purge_expired_or_all(force_all=False) == 1
     assert secret_marker.encode("utf-8") not in db_file.read_bytes()
 
     # Re-stage and test manual one-click force_all purge

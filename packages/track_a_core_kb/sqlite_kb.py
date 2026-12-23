@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import pathlib
 import sqlite3
+import threading
 import time
 import uuid
 from typing import Any
@@ -30,14 +31,22 @@ class SqliteKbStore:
     def __init__(self, db_path: pathlib.Path | str) -> None:
         self.db_path = pathlib.Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        self._lock = threading.RLock()
+        self.conn = sqlite3.connect(str(self.db_path), timeout=15.0, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
-        self.conn.execute("PRAGMA journal_mode = WAL;")
-        self.conn.execute("PRAGMA foreign_keys = ON;")
-        self.conn.executescript(_SCHEMA_KB_PATH.read_text(encoding="utf-8"))
+        with self.lock:
+            self.conn.execute("PRAGMA journal_mode = WAL;")
+            self.conn.execute("PRAGMA busy_timeout = 15000;")
+            self.conn.execute("PRAGMA foreign_keys = ON;")
+            self.conn.executescript(_SCHEMA_KB_PATH.read_text(encoding="utf-8"))
+
+    @property
+    def lock(self) -> threading.RLock:
+        return self._lock
 
     def close(self) -> None:
-        self.conn.close()
+        with self.lock:
+            self.conn.close()
 
     def upsert_enterprise(
         self,
@@ -51,34 +60,42 @@ class SqliteKbStore:
     ) -> dict[str, Any]:
         eid = enterprise_id or f"ent_{uuid.uuid4().hex[:8]}"
         now_ts = int(time.time())
-        with self.conn:
-            cur = self.conn.execute("SELECT is_active FROM enterprises WHERE enterprise_id = ?", (eid,)).fetchone()
-            is_act = 1 if activate else (int(cur["is_active"]) if cur else 0)
-            if activate:
-                self.conn.execute("UPDATE enterprises SET is_active = 0")
-            self.conn.execute(
-                "INSERT OR REPLACE INTO enterprises (enterprise_id, enterprise_name, region_code, "
-                "industry_tag, background_note, is_active, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (eid, enterprise_name, region_code, industry_tag, background_note, is_act, now_ts),
-            )
-        row = self.conn.execute("SELECT * FROM enterprises WHERE enterprise_id = ?", (eid,)).fetchone()
-        return dict(row) if row else {}
+        with self.lock:
+            with self.conn:
+                cur = self.conn.execute("SELECT is_active FROM enterprises WHERE enterprise_id = ?", (eid,)).fetchone()
+                is_act = 1 if activate else (int(cur["is_active"]) if cur else 0)
+                if activate:
+                    self.conn.execute("UPDATE enterprises SET is_active = 0")
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO enterprises (enterprise_id, enterprise_name, region_code, "
+                    "industry_tag, background_note, is_active, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (eid, enterprise_name, region_code, industry_tag, background_note, is_act, now_ts),
+                )
+            row = self.conn.execute("SELECT * FROM enterprises WHERE enterprise_id = ?", (eid,)).fetchone()
+            return dict(row) if row else {}
 
     def activate_enterprise(self, enterprise_id: str) -> dict[str, Any]:
-        row = self.conn.execute("SELECT * FROM enterprises WHERE enterprise_id = ?", (enterprise_id,)).fetchone()
-        if not row:
-            raise KeyError(f"enterprise_id not found: {enterprise_id}")
-        with self.conn:
-            self.conn.execute("UPDATE enterprises SET is_active = CASE WHEN enterprise_id = ? THEN 1 ELSE 0 END", (enterprise_id,))
-        updated = self.conn.execute("SELECT * FROM enterprises WHERE enterprise_id = ?", (enterprise_id,)).fetchone()
-        return dict(updated)
+        with self.lock:
+            row = self.conn.execute("SELECT * FROM enterprises WHERE enterprise_id = ?", (enterprise_id,)).fetchone()
+            if not row:
+                raise KeyError(f"enterprise_id not found: {enterprise_id}")
+            with self.conn:
+                self.conn.execute(
+                    "UPDATE enterprises SET is_active = CASE WHEN enterprise_id = ? THEN 1 ELSE 0 END",
+                    (enterprise_id,),
+                )
+            updated = self.conn.execute("SELECT * FROM enterprises WHERE enterprise_id = ?", (enterprise_id,)).fetchone()
+            return dict(updated)
 
     def get_active_enterprise(self, explicit_enterprise_id: str | None = None) -> dict[str, Any] | None:
-        if explicit_enterprise_id:
-            r = self.conn.execute("SELECT * FROM enterprises WHERE enterprise_id = ?", (explicit_enterprise_id,)).fetchone()
+        with self.lock:
+            if explicit_enterprise_id:
+                r = self.conn.execute(
+                    "SELECT * FROM enterprises WHERE enterprise_id = ?", (explicit_enterprise_id,)
+                ).fetchone()
+                return dict(r) if r else None
+            r = self.conn.execute("SELECT * FROM enterprises WHERE is_active = 1 LIMIT 1").fetchone()
             return dict(r) if r else None
-        r = self.conn.execute("SELECT * FROM enterprises WHERE is_active = 1 LIMIT 1").fetchone()
-        return dict(r) if r else None
 
     def upsert_document_bundle(
         self,
@@ -97,7 +114,7 @@ class SqliteKbStore:
         now_ts = int(time.time())
         std_family, std_year = split_std_family_safe(doc.std_code_raw or doc.norm_std_code)
 
-        with self.conn:
+        with self.lock, self.conn:
             # Detect version replacement of an existing standard family/doc & flag bookmark notes
             prev_docs = self.conn.execute(
                 "SELECT d.doc_id, d.title, d.version_tag FROM documents d "
@@ -243,61 +260,68 @@ class SqliteKbStore:
         status_note: str = "",
     ) -> tuple[str, str]:
         """Flip clause validity_status & meta_hash WITHOUT changing normative_digest."""
-        row = self.conn.execute(
-            "SELECT c.*, d.authority_tier FROM clauses c JOIN documents d ON c.doc_id = d.doc_id WHERE c.clause_id = ?",
-            (clause_id,),
-        ).fetchone()
-        if not row:
-            raise KeyError(f"clause_id not found: {clause_id}")
-        new_meta = compute_card_meta_hash(
-            validity_status=validity_status.value,
-            replaced_by_anchor_uri=replaced_by_anchor_uri,
-            authority_tier=str(row["authority_tier"]),
-            effective_from=int(row["effective_from"] or 0),
-            effective_to=int(row["effective_to"] or 9999999999),
-            status_note=status_note,
-        )
-        with self.conn:
-            self.conn.execute(
-                "UPDATE clauses SET validity_status = ?, replaced_by_anchor_uri = ?, status_note = ?, meta_hash = ? "
-                "WHERE clause_id = ?",
-                (validity_status.value, replaced_by_anchor_uri, status_note, new_meta, clause_id),
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT c.*, d.authority_tier FROM clauses c JOIN documents d ON c.doc_id = d.doc_id WHERE c.clause_id = ?",
+                (clause_id,),
+            ).fetchone()
+            if not row:
+                raise KeyError(f"clause_id not found: {clause_id}")
+            new_meta = compute_card_meta_hash(
+                validity_status=validity_status.value,
+                replaced_by_anchor_uri=replaced_by_anchor_uri,
+                authority_tier=str(row["authority_tier"]),
+                effective_from=int(row["effective_from"] or 0),
+                effective_to=int(row["effective_to"] or 9999999999),
+                status_note=status_note,
             )
-            self.conn.execute(
-                "UPDATE search_probes SET status = ? WHERE clause_id = ?",
-                (validity_status.value, clause_id),
-            )
-            self._flag_bookmark_notes_for_tokens(
-                [clause_id, str(row["anchor_uri"])],
-                hint=f"书签条款 {row['clause_path']} 状态变更为 {validity_status.value}",
-            )
-        return str(row["normative_digest"]), new_meta
+            with self.conn:
+                self.conn.execute(
+                    "UPDATE clauses SET validity_status = ?, replaced_by_anchor_uri = ?, status_note = ?, meta_hash = ? "
+                    "WHERE clause_id = ?",
+                    (validity_status.value, replaced_by_anchor_uri, status_note, new_meta, clause_id),
+                )
+                self.conn.execute(
+                    "UPDATE search_probes SET status = ? WHERE clause_id = ?",
+                    (validity_status.value, clause_id),
+                )
+                self._flag_bookmark_notes_for_tokens(
+                    [clause_id, str(row["anchor_uri"])],
+                    hint=f"书签条款 {row['clause_path']} 状态变更为 {validity_status.value}",
+                )
+            return str(row["normative_digest"]), new_meta
 
     def delete_document_with_tombstone(self, doc_id: str) -> dict[str, Any]:
         """Physically remove document while recording tombstone & preserving bookmark_notes (BM-07)."""
-        doc_row = self.conn.execute("SELECT doc_id, title, norm_std_code, doc_role, enterprise_id FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
-        if not doc_row:
-            raise KeyError(f"doc_id not found: {doc_id}")
-        clause_rows = self.conn.execute("SELECT clause_id, anchor_uri FROM clauses WHERE doc_id = ?", (doc_id,)).fetchall()
-        tokens = [doc_id, str(doc_row["norm_std_code"])] + [
-            x for r in clause_rows for x in (str(r["clause_id"]), str(r["anchor_uri"]))
-        ]
-        now_ts = int(time.time())
-        with self.conn:
-            self.conn.execute(
-                "INSERT OR REPLACE INTO tombstone_docs (doc_id, title, norm_std_code, deleted_at) VALUES (?, ?, ?, ?)",
-                (doc_id, str(doc_row["title"]), str(doc_row["norm_std_code"]), now_ts),
-            )
-            self._flag_bookmark_notes_for_tokens(
-                tokens,
-                hint=f"关联源文档《{doc_row['title']}》已由用户移除",
-            )
-            if doc_row["enterprise_id"] is not None or doc_row["doc_role"] == "CORP_ACTIVE_RULE":
-                self.conn.execute("DELETE FROM override_ops WHERE doc_id = ?", (doc_id,))
-            self.conn.execute("DELETE FROM clauses_fts_trigram WHERE doc_id = ?", (doc_id,))
-            self.conn.execute("DELETE FROM probes_fts_trigram WHERE doc_id = ?", (doc_id,))
-            self.conn.execute("DELETE FROM documents WHERE doc_id = ?", (doc_id,))
-        return {"deleted": True, "deleted_doc_id": doc_id, "tombstone_recorded": True}
+        with self.lock:
+            doc_row = self.conn.execute(
+                "SELECT doc_id, title, norm_std_code, doc_role, enterprise_id FROM documents WHERE doc_id = ?",
+                (doc_id,),
+            ).fetchone()
+            if not doc_row:
+                raise KeyError(f"doc_id not found: {doc_id}")
+            clause_rows = self.conn.execute(
+                "SELECT clause_id, anchor_uri FROM clauses WHERE doc_id = ?", (doc_id,)
+            ).fetchall()
+            tokens = [doc_id, str(doc_row["norm_std_code"])] + [
+                x for r in clause_rows for x in (str(r["clause_id"]), str(r["anchor_uri"]))
+            ]
+            now_ts = int(time.time())
+            with self.conn:
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO tombstone_docs (doc_id, title, norm_std_code, deleted_at) VALUES (?, ?, ?, ?)",
+                    (doc_id, str(doc_row["title"]), str(doc_row["norm_std_code"]), now_ts),
+                )
+                self._flag_bookmark_notes_for_tokens(
+                    tokens,
+                    hint=f"关联源文档《{doc_row['title']}》已由用户移除",
+                )
+                if doc_row["enterprise_id"] is not None or doc_row["doc_role"] == "CORP_ACTIVE_RULE":
+                    self.conn.execute("DELETE FROM override_ops WHERE doc_id = ?", (doc_id,))
+                self.conn.execute("DELETE FROM clauses_fts_trigram WHERE doc_id = ?", (doc_id,))
+                self.conn.execute("DELETE FROM probes_fts_trigram WHERE doc_id = ?", (doc_id,))
+                self.conn.execute("DELETE FROM documents WHERE doc_id = ?", (doc_id,))
+            return {"deleted": True, "deleted_doc_id": doc_id, "tombstone_recorded": True}
 
     def upsert_bookmark_note(
         self,
@@ -314,28 +338,38 @@ class SqliteKbStore:
         nid = note_id or f"note_{uuid.uuid4().hex[:8]}"
         now_ts = int(time.time())
         uris_json = json.dumps(bookmarked_uris or [], ensure_ascii=False)
-        with self.conn:
-            self.conn.execute(
-                "INSERT OR REPLACE INTO bookmark_notes (note_id, scope_type, enterprise_id, note_content, "
-                "todo_status, bookmarked_uris_json, has_doc_change_alert, change_alert_hint, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, 0, '', ?)",
-                (nid, scope_type, enterprise_id if scope_type == "ENTERPRISE_PRIVATE" else None, note_content, todo_status, uris_json, now_ts),
-            )
-        row = self.conn.execute("SELECT * FROM bookmark_notes WHERE note_id = ?", (nid,)).fetchone()
-        out = dict(row)
-        out["bookmarked_uris"] = json.loads(str(out.get("bookmarked_uris_json") or "[]"))
-        return out
+        with self.lock:
+            with self.conn:
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO bookmark_notes (note_id, scope_type, enterprise_id, note_content, "
+                    "todo_status, bookmarked_uris_json, has_doc_change_alert, change_alert_hint, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, 0, '', ?)",
+                    (
+                        nid,
+                        scope_type,
+                        enterprise_id if scope_type == "ENTERPRISE_PRIVATE" else None,
+                        note_content,
+                        todo_status,
+                        uris_json,
+                        now_ts,
+                    ),
+                )
+            row = self.conn.execute("SELECT * FROM bookmark_notes WHERE note_id = ?", (nid,)).fetchone()
+            out = dict(row)
+            out["bookmarked_uris"] = json.loads(str(out.get("bookmarked_uris_json") or "[]"))
+            return out
 
     def list_bookmark_notes(self, enterprise_id: str | None = None) -> list[dict[str, Any]]:
-        rows = self.conn.execute(
-            "SELECT * FROM bookmark_notes WHERE scope_type = 'PERSONAL_GENERAL' "
-            "OR (scope_type = 'ENTERPRISE_PRIVATE' AND enterprise_id = ?) ORDER BY updated_at DESC, note_id",
-            (enterprise_id,),
-        ).fetchall()
-        return [
-            {**dict(r), "bookmarked_uris": json.loads(str(r["bookmarked_uris_json"] or "[]"))}
-            for r in rows
-        ]
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT * FROM bookmark_notes WHERE scope_type = 'PERSONAL_GENERAL' "
+                "OR (scope_type = 'ENTERPRISE_PRIVATE' AND enterprise_id = ?) ORDER BY updated_at DESC, note_id",
+                (enterprise_id,),
+            ).fetchall()
+            return [
+                {**dict(r), "bookmarked_uris": json.loads(str(r["bookmarked_uris_json"] or "[]"))}
+                for r in rows
+            ]
 
     def _flag_bookmark_notes_for_doc_change(self, doc_ids: list[str], *, norm_std_code: str, hint: str) -> None:
         tokens = list(doc_ids)

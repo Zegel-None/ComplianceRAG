@@ -302,9 +302,10 @@ async def test_bm05_bm06_bm08_audit_isolation_state_machine_and_ttl(tmp_path: pa
     search_b = await mcp.call_tool("search_compliance_kb", SearchKbRequest(query="动火").model_dump())
     assert all(h.doc_id not in ("doc_a_hotwork", "doc_a_ppe") for h in search_b.domestic_hits)
 
-    # BM-08: TTL expiry erases all staged drafts in ephemeral_sandbox.db
+    # BM-08: TTL expiry immediately hides expired ledgers on read, and sweeper purge physically erases them
     now_ts[0] += 1801
     with pytest.raises(KeyError):
         await engine.get_audit_slices(v2_res["ledger_id"])
+    assert await engine.purge_expired_or_all(force_all=False) >= 1
     assert await engine.purge_expired_or_all(force_all=True) == 0
     engine.close()

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, Protocol, cast
 
 from fastapi import APIRouter, FastAPI, HTTPException, Query
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from contracts.py.enums import BackupExportScope
@@ -68,7 +68,7 @@ class WorkbenchApiProtocol(Protocol):
     async def list_kb_docs(self, enterprise_id: str | None) -> list[dict[str, Any]]: ...
     async def delete_kb_doc(self, doc_id: str) -> dict[str, Any]: ...
     async def lookup_clause_for_reader(self, anchor_uri_or_clause_id: str) -> ReaderLookupResponse: ...
-    async def stream_raw_pdf(self, doc_id: str) -> bytes: ...
+    async def stream_raw_pdf(self, doc_id: str) -> bytes | Path: ...
     async def apply_hotfix(self, req: HotfixRequest) -> dict[str, Any]: ...
     async def list_enterprises(self) -> list[dict[str, Any]]: ...
     async def upsert_enterprise(self, req: EnterpriseUpsertRequest) -> dict[str, Any]: ...
@@ -122,7 +122,10 @@ def build_workbench_router(gw: WorkbenchApiProtocol) -> APIRouter:
 
     @router.get("/reader/raw-pdf/{doc_id}")
     async def reader_raw_pdf(doc_id: str) -> Response:
-        return Response(content=await gw.stream_raw_pdf(doc_id), media_type="application/pdf")
+        src = await gw.stream_raw_pdf(doc_id)
+        if isinstance(src, Path):
+            return FileResponse(src, media_type="application/pdf")
+        return Response(content=src, media_type="application/pdf")
 
     @router.post("/reader/hotfix")
     async def reader_hotfix(req: HotfixRequest) -> dict[str, Any]:

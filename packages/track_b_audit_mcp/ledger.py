@@ -148,8 +148,10 @@ class AuditHandoffService:
             if active_prev is None:
                 raise ValueError(f"No active audit ledger for session_id={req.session_id!r}; stage primary draft first")
             premises = dict(active_prev["confirmed_premises"])
-            supps = list(premises.get("supplement_doc_ids") or [])
-            supps.append(doc_id)
+            prev_supps = list(premises.get("supplement_doc_ids") or [])
+            for existing_doc_id in (active_prev["root_ephemeral_doc_id"], *prev_supps):
+                self._store.extend_doc_expiry(existing_doc_id, doc_meta["expires_at"])
+            supps = [*prev_supps, doc_id]
             premises["supplement_doc_ids"] = supps
             if neg_items:
                 premises["negative_commitments"] = [*premises.get("negative_commitments", []), *neg_items]

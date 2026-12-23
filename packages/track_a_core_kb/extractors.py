@@ -148,7 +148,8 @@ def _extract_pdf(p: pathlib.Path, raw_bytes: bytes, sha256: str, title_hint: str
             if joined:
                 is_b = total_chars > 0 and (bold_chars / total_chars) >= 0.6
                 blocks.append(RawPageBlock(page_no=page_no, text=joined, bbox=bx, is_bold=is_b))
-        if hasattr(page, "find_tables"):
+        raw_blocks = pdict.get("blocks", [])
+        if hasattr(page, "find_tables") and (len(raw_blocks) > 1 or bool(page.get_drawings())):
             with contextlib.suppress(RuntimeError, ValueError, TypeError, AttributeError):
                 tf = page.find_tables()
                 for t_idx, tb in enumerate(getattr(tf, "tables", [])):

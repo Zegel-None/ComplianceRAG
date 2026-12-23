@@ -43,17 +43,19 @@ class InPlaceHotfixEngine:
         if not clean_patch:
             raise ValueError("patched_text must not be empty")
 
-        row = self.kb.conn.execute(
-            "SELECT c.*, d.norm_std_code, d.corpus_layer, d.version_tag, d.file_sha256, "
-            "d.language, d.std_code_raw, d.title AS doc_title, d.genre_adapter, d.doc_subject_meta_json "
-            "FROM clauses c JOIN documents d ON c.doc_id = d.doc_id "
-            "WHERE c.clause_id = ? OR c.anchor_uri = ? LIMIT 1",
-            (clause_id_or_anchor_uri, clause_id_or_anchor_uri),
-        ).fetchone()
+        with self.kb.lock:
+            row = self.kb.conn.execute(
+                "SELECT c.*, d.norm_std_code, d.corpus_layer, d.version_tag, d.file_sha256, "
+                "d.language, d.std_code_raw, d.title AS doc_title, d.genre_adapter, d.doc_subject_meta_json "
+                "FROM clauses c JOIN documents d ON c.doc_id = d.doc_id "
+                "WHERE c.clause_id = ? OR c.anchor_uri = ? LIMIT 1",
+                (clause_id_or_anchor_uri, clause_id_or_anchor_uri),
+            ).fetchone()
         if not row:
             raise KeyError(f"Clause not found for hotfix: {clause_id_or_anchor_uri!r}")
 
         clause_id = str(row["clause_id"])
+        primary_chunk_id = f"{clause_id}::p0"
         doc_id = str(row["doc_id"])
         anchor_uri = str(row["anchor_uri"])
         loc = json.loads(str(row["locator_json"] or "{}"))
@@ -69,16 +71,26 @@ class InPlaceHotfixEngine:
         p_hash, s_hash = compute_affix_hashes(display_body)
 
         # Preserve existing bm25_crumb header stamp from primary probe so subject stamping stays intact
-        old_probe = self.kb.conn.execute(
-            "SELECT bm25_crumb, chunk_kind FROM search_probes WHERE clause_id = ? ORDER BY chunk_id LIMIT 1",
-            (clause_id,),
-        ).fetchone()
-        crumb_prefix = str(old_probe["bm25_crumb"]) if old_probe and old_probe["bm25_crumb"] else f"[{row['doc_title']} | {row['clause_path']}]"
+        with self.kb.lock:
+            old_probe = self.kb.conn.execute(
+                "SELECT bm25_crumb, chunk_kind FROM search_probes WHERE chunk_id = ?",
+                (primary_chunk_id,),
+            ).fetchone()
+            if not old_probe:
+                old_probe = self.kb.conn.execute(
+                    "SELECT bm25_crumb, chunk_kind FROM search_probes WHERE clause_id = ? ORDER BY chunk_id LIMIT 1",
+                    (clause_id,),
+                ).fetchone()
+        crumb_prefix = (
+            str(old_probe["bm25_crumb"])
+            if old_probe and old_probe["bm25_crumb"]
+            else f"[{row['doc_title']} | {row['clause_path']}]"
+        )
         chunk_kind = str(old_probe["chunk_kind"]) if old_probe else "clause"
         std_fam, _ = split_std_family_safe(str(row["std_code_raw"] or row["norm_std_code"]))
 
         new_probe = SearchProbeChunk(
-            chunk_id=f"{clause_id}::p0",
+            chunk_id=primary_chunk_id,
             clause_id=clause_id,
             chunk_kind=chunk_kind,
             doc_id=doc_id,
@@ -105,7 +117,7 @@ class InPlaceHotfixEngine:
         now_ts = int(time.time())
         bbox_list = list(crop_bbox or [])
 
-        with self.kb.conn:
+        with self.kb.lock, self.kb.conn:
             self.kb.conn.execute(
                 "INSERT INTO override_ops (op_id, file_sha256, doc_id, clause_id, anchor_uri, page_no, "
                 "op_type, locator_fingerprint, crop_bbox_json, prefix_hash, suffix_hash, "
@@ -127,10 +139,18 @@ class InPlaceHotfixEngine:
             self.kb.conn.execute(
                 "INSERT INTO clauses_fts_trigram (clause_id, doc_id, norm_std_code, clause_path, title, context_text) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
-                (clause_id, doc_id, str(row["norm_std_code"]), str(row["clause_path"]), str(row["title"] or ""), f"{row['chapter_crumb']} {display_body}"),
+                (
+                    clause_id,
+                    doc_id,
+                    str(row["norm_std_code"]),
+                    str(row["clause_path"]),
+                    str(row["title"] or ""),
+                    f"{row['chapter_crumb']} {display_body}",
+                ),
             )
-            self.kb.conn.execute("DELETE FROM probes_fts_trigram WHERE clause_id = ?", (clause_id,))
-            self.kb.conn.execute("DELETE FROM search_probes WHERE clause_id = ?", (clause_id,))
+            # Replace ONLY primary probe `::p0`, preserving `table_row / statute_paragraph / sds_section_prop` sub-probes!
+            self.kb.conn.execute("DELETE FROM probes_fts_trigram WHERE chunk_id = ?", (primary_chunk_id,))
+            self.kb.conn.execute("DELETE FROM search_probes WHERE chunk_id = ?", (primary_chunk_id,))
             self.kb._insert_probes_in_tx([new_probe])
             # Auto-resolve pending OCR quality alerts on this clause or same page
             self.kb.conn.execute(
@@ -139,7 +159,7 @@ class InPlaceHotfixEngine:
                 (clause_id, doc_id, page_no),
             )
 
-        self.lance.replace_clause_probes(clause_id, [new_probe])
+        self.lance.upsert_probes([new_probe])
         return {
             "status": "SYNCED",
             "op_id": op_id,
@@ -152,19 +172,21 @@ class InPlaceHotfixEngine:
 
     def replay_existing_overrides(self) -> int:
         """Replay restored override_ops onto matching clauses in kb_store & LanceDB (BM-08)."""
-        ops = self.kb.conn.execute(
-            "SELECT op_id, clause_id, anchor_uri, file_sha256, op_type, patched_text, crop_bbox_json "
-            "FROM override_ops ORDER BY created_at ASC, op_id ASC"
-        ).fetchall()
+        with self.kb.lock:
+            ops = self.kb.conn.execute(
+                "SELECT op_id, clause_id, anchor_uri, file_sha256, op_type, patched_text, crop_bbox_json "
+                "FROM override_ops ORDER BY created_at ASC, op_id ASC"
+            ).fetchall()
         applied = 0
         for op in ops:
             target = op["clause_id"] or op["anchor_uri"]
             if not target:
                 continue
-            exists = self.kb.conn.execute(
-                "SELECT clause_id, body_text FROM clauses WHERE clause_id = ? OR anchor_uri = ? LIMIT 1",
-                (target, target),
-            ).fetchone()
+            with self.kb.lock:
+                exists = self.kb.conn.execute(
+                    "SELECT clause_id, body_text FROM clauses WHERE clause_id = ? OR anchor_uri = ? LIMIT 1",
+                    (target, target),
+                ).fetchone()
             if exists and str(exists["body_text"]) != str(op["patched_text"]):
                 # Apply directly without inserting a duplicate override_op row
                 cid = str(exists["clause_id"])
@@ -173,48 +195,72 @@ class InPlaceHotfixEngine:
         return applied
 
     def _sync_restored_clause_text(self, clause_id: str, patched_text: str) -> None:
-        row = self.kb.conn.execute(
-            "SELECT c.*, d.norm_std_code, d.corpus_layer, d.version_tag, d.title AS doc_title, d.std_code_raw "
-            "FROM clauses c JOIN documents d ON c.doc_id = d.doc_id WHERE c.clause_id = ?",
-            (clause_id,),
-        ).fetchone()
-        if not row:
-            return
-        is_bold = bool(row["is_mandatory_bold"])
-        deontic = infer_deontic_level(patched_text)
-        digest = compute_card_normative_digest(patched_text, deontic_level=deontic, is_mandatory_bold=is_bold)
-        old_probe = self.kb.conn.execute(
-            "SELECT bm25_crumb, chunk_kind, corpus_layer FROM search_probes WHERE clause_id = ? LIMIT 1",
-            (clause_id,),
-        ).fetchone()
+        primary_chunk_id = f"{clause_id}::p0"
+        with self.kb.lock:
+            row = self.kb.conn.execute(
+                "SELECT c.*, d.norm_std_code, d.corpus_layer, d.version_tag, d.title AS doc_title, d.std_code_raw "
+                "FROM clauses c JOIN documents d ON c.doc_id = d.doc_id WHERE c.clause_id = ?",
+                (clause_id,),
+            ).fetchone()
+            if not row:
+                return
+            is_bold = bool(row["is_mandatory_bold"])
+            deontic = infer_deontic_level(patched_text)
+            digest = compute_card_normative_digest(patched_text, deontic_level=deontic, is_mandatory_bold=is_bold)
+            old_probe = self.kb.conn.execute(
+                "SELECT bm25_crumb, chunk_kind, corpus_layer FROM search_probes WHERE chunk_id = ?",
+                (primary_chunk_id,),
+            ).fetchone()
+            if not old_probe:
+                old_probe = self.kb.conn.execute(
+                    "SELECT bm25_crumb, chunk_kind, corpus_layer FROM search_probes WHERE clause_id = ? ORDER BY chunk_id LIMIT 1",
+                    (clause_id,),
+                ).fetchone()
         crumb = str(old_probe["bm25_crumb"]) if old_probe and old_probe["bm25_crumb"] else f"[{row['doc_title']}]"
         std_fam, _ = split_std_family_safe(str(row["std_code_raw"] or row["norm_std_code"]))
         probe = SearchProbeChunk(
-            chunk_id=f"{clause_id}::p0",
+            chunk_id=primary_chunk_id,
             clause_id=clause_id,
             chunk_kind=str(old_probe["chunk_kind"]) if old_probe else "clause",
             doc_id=str(row["doc_id"]),
             corpus_layer=str(old_probe["corpus_layer"]) if old_probe else "L2",
             norm_std_code=str(row["norm_std_code"]),
             std_family=std_fam,
+            version_tag=str(row["version_tag"] or "v1"),
             clause_path=str(row["clause_path"]),
             anchor_uri=str(row["anchor_uri"]),
+            effective_from=int(row["effective_from"] or 0),
+            effective_to=int(row["effective_to"] or 9999999999),
             status=str(row["validity_status"]),
             is_mandatory_bold=is_bold,
             deontic_level=deontic,
             verification_state="HUMAN_VERIFIED",
             text_clean=f"{crumb} {patched_text}".strip(),
+            context_text=str(row["chapter_crumb"] or ""),
             bm25_body=patched_text,
             bm25_crumb=crumb,
             normative_digest=digest,
         )
-        with self.kb.conn:
+        with self.kb.lock, self.kb.conn:
             self.kb.conn.execute(
                 "UPDATE clauses SET body_text = ?, deontic_level = ?, normative_digest = ?, "
                 "verification_state = 'HUMAN_VERIFIED' WHERE clause_id = ?",
                 (patched_text, deontic, digest, clause_id),
             )
-            self.kb.conn.execute("DELETE FROM probes_fts_trigram WHERE clause_id = ?", (clause_id,))
-            self.kb.conn.execute("DELETE FROM search_probes WHERE clause_id = ?", (clause_id,))
+            self.kb.conn.execute("DELETE FROM clauses_fts_trigram WHERE clause_id = ?", (clause_id,))
+            self.kb.conn.execute(
+                "INSERT INTO clauses_fts_trigram (clause_id, doc_id, norm_std_code, clause_path, title, context_text) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    clause_id,
+                    str(row["doc_id"]),
+                    str(row["norm_std_code"]),
+                    str(row["clause_path"]),
+                    str(row["title"] or ""),
+                    f"{row['chapter_crumb']} {patched_text}",
+                ),
+            )
+            self.kb.conn.execute("DELETE FROM probes_fts_trigram WHERE chunk_id = ?", (primary_chunk_id,))
+            self.kb.conn.execute("DELETE FROM search_probes WHERE chunk_id = ?", (primary_chunk_id,))
             self.kb._insert_probes_in_tx([probe])
-        self.lance.replace_clause_probes(clause_id, [probe])
+        self.lance.upsert_probes([probe])

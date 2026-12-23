@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+import os
 import pathlib
+import shutil
+import sqlite3
 import time
 import uuid
 from typing import Any, Literal
@@ -65,48 +68,87 @@ class BatchIngestEngine:
         sqlite_kb: SqliteKbStore,
         lance_index: LanceProbeIndex,
         registry: AdapterRegistry | None = None,
+        *,
+        vault_dir: pathlib.Path | None = None,
     ) -> None:
         self.kb = sqlite_kb
         self.lance = lance_index
         self.registry = registry or build_default_adapter_registry()
+        if vault_dir is not None:
+            self.vault_dir: pathlib.Path | None = pathlib.Path(vault_dir)
+        elif str(sqlite_kb.db_path) != ":memory:":
+            self.vault_dir = sqlite_kb.db_path.parent / "vault"
+        else:
+            self.vault_dir = None
 
-    def run_batch(self, req: BatchIngestRequest) -> IngestJobStatus:
+    def create_job(self, req: BatchIngestRequest) -> tuple[str, list[pathlib.Path]]:
         if req.doc_role == DocRole.CORP_ACTIVE_RULE and not req.enterprise_id:
             raise ValueError("CORP_ACTIVE_RULE batch ingest MUST specify a non-null enterprise_id")
 
-        t0 = time.perf_counter()
         now_ts = int(time.time())
         job_id = f"job_{uuid.uuid4().hex[:10]}"
         files = discover_ingest_files(req.folder_or_file_paths)
 
-        with self.kb.conn:
+        with self.kb.lock, self.kb.conn:
             self.kb.conn.execute(
                 "INSERT INTO ingest_jobs (job_id, source_path_hint, default_doc_role, adapter_hint, "
                 "enterprise_id, total_files, job_status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'RUNNING', ?)",
                 (
-                    job_id, ";".join(req.folder_or_file_paths)[:500], req.doc_role.value,
-                    req.adapter_hint.value, req.enterprise_id, len(files), now_ts,
+                    job_id,
+                    ";".join(req.folder_or_file_paths)[:500],
+                    req.doc_role.value,
+                    req.adapter_hint.value,
+                    req.enterprise_id,
+                    len(files),
+                    now_ts,
                 ),
             )
+        return job_id, files
 
+    def execute_job(
+        self,
+        job_id: str,
+        files: list[pathlib.Path],
+        req: BatchIngestRequest,
+    ) -> IngestJobStatus:
+        t0 = time.perf_counter()
         auto_passed = 0
         low_conf_warn = 0
         failed = 0
 
-        for fpath in files:
-            try:
-                extracted = extract_raw_document(fpath)
-                q_flag = self._ingest_single_extracted(extracted, req=req, job_id=job_id)
-                if q_flag == OcrQualityFlag.AUTO_PASSED:
-                    auto_passed += 1
-                else:
-                    low_conf_warn += 1
-            except (DocumentParseFailure, OSError):
-                failed += 1
+        try:
+            for fpath in files:
+                try:
+                    extracted = extract_raw_document(fpath)
+                    q_flag = self._ingest_single_extracted(extracted, req=req, job_id=job_id)
+                    if q_flag == OcrQualityFlag.AUTO_PASSED:
+                        auto_passed += 1
+                    else:
+                        low_conf_warn += 1
+                except (DocumentParseFailure, OSError, ValueError, sqlite3.IntegrityError):
+                    failed += 1
+
+                elapsed_ms = max(1, int((time.perf_counter() - t0) * 1000))
+                with self.kb.lock, self.kb.conn:
+                    self.kb.conn.execute(
+                        "UPDATE ingest_jobs SET auto_passed_files = ?, low_conf_warn_files = ?, "
+                        "failed_files = ?, total_elapsed_ms = ? WHERE job_id = ?",
+                        (auto_passed, low_conf_warn, failed, elapsed_ms, job_id),
+                    )
+        except Exception:
+            elapsed_ms = max(1, int((time.perf_counter() - t0) * 1000))
+            with self.kb.lock, self.kb.conn:
+                self.kb.conn.execute(
+                    "UPDATE ingest_jobs SET auto_passed_files = ?, low_conf_warn_files = ?, "
+                    "failed_files = ?, total_elapsed_ms = ?, job_status = 'FAILED', finished_at = ? "
+                    "WHERE job_id = ?",
+                    (auto_passed, low_conf_warn, failed, elapsed_ms, int(time.time()), job_id),
+                )
+            raise
 
         elapsed_ms = max(1, int((time.perf_counter() - t0) * 1000))
         job_status = "FAILED" if (len(files) > 0 and failed == len(files)) else "COMPLETED"
-        with self.kb.conn:
+        with self.kb.lock, self.kb.conn:
             self.kb.conn.execute(
                 "UPDATE ingest_jobs SET auto_passed_files = ?, low_conf_warn_files = ?, failed_files = ?, "
                 "total_elapsed_ms = ?, job_status = ?, finished_at = ? WHERE job_id = ?",
@@ -114,8 +156,13 @@ class BatchIngestEngine:
             )
         return self.get_job_status(job_id)
 
+    def run_batch(self, req: BatchIngestRequest) -> IngestJobStatus:
+        job_id, files = self.create_job(req)
+        return self.execute_job(job_id, files, req)
+
     def get_job_status(self, job_id: str) -> IngestJobStatus:
-        row = self.kb.conn.execute("SELECT * FROM ingest_jobs WHERE job_id = ?", (job_id,)).fetchone()
+        with self.kb.lock:
+            row = self.kb.conn.execute("SELECT * FROM ingest_jobs WHERE job_id = ?", (job_id,)).fetchone()
         if not row:
             raise KeyError(f"job_id not found: {job_id}")
         return IngestJobStatus(
@@ -128,6 +175,32 @@ class BatchIngestEngine:
             total_elapsed_ms=int(row["total_elapsed_ms"]),
             job_status=row["job_status"],
         )
+
+    def _snapshot_to_vault(self, src_path_str: str, doc_id: str) -> str:
+        if self.vault_dir is None or not src_path_str:
+            return src_path_str
+        src_file = pathlib.Path(src_path_str)
+        if not src_file.is_file():
+            return src_path_str
+        doc_dir = self.vault_dir / doc_id
+        doc_dir.mkdir(parents=True, exist_ok=True)
+        safe_name = src_file.name or f"source{src_file.suffix.lower()}"
+        dest = doc_dir / safe_name
+        try:
+            if dest.exists():
+                try:
+                    if os.path.samefile(dest, src_file):
+                        return str(dest)
+                except OSError:
+                    pass
+                dest.unlink()
+            try:
+                os.link(src_file, dest)
+            except OSError:
+                shutil.copy2(src_file, dest)
+            return str(dest)
+        except OSError:
+            return src_path_str
 
     def _ingest_single_extracted(
         self,
@@ -188,6 +261,8 @@ class BatchIngestEngine:
         if region == "CN" and is_international_doc("CN", lang, norm_code):
             region = "INTL"
 
+        managed_source_path = self._snapshot_to_vault(extracted.file_path, doc_id)
+
         doc_record = DocumentMetaRecord(
             doc_id=doc_id,
             corpus_layer=corpus_layer,
@@ -203,7 +278,7 @@ class BatchIngestEngine:
             authority_tier=req.authority_tier,
             language=lang,
             region_code=region,
-            source_file_path=extracted.file_path,
+            source_file_path=managed_source_path,
             ocr_quality_score=q_score,
             ingest_quality_flag=q_flag,
         )
@@ -225,12 +300,13 @@ class BatchIngestEngine:
         if std_fam == "UNKNOWN_STD":
             return
         for new_c in amd_cards:
-            old_rows = self.kb.conn.execute(
-                "SELECT c.clause_id FROM clauses c "
-                "JOIN document_families f ON c.doc_id = f.doc_id "
-                "WHERE f.std_family = ? AND c.doc_id != ? AND c.clause_path = ? AND c.validity_status = 'ACTIVE'",
-                (std_fam, amd_doc.doc_id, new_c.clause_path),
-            ).fetchall()
+            with self.kb.lock:
+                old_rows = self.kb.conn.execute(
+                    "SELECT c.clause_id FROM clauses c "
+                    "JOIN document_families f ON c.doc_id = f.doc_id "
+                    "WHERE f.std_family = ? AND c.doc_id != ? AND c.clause_path = ? AND c.validity_status = 'ACTIVE'",
+                    (std_fam, amd_doc.doc_id, new_c.clause_path),
+                ).fetchall()
             for r in old_rows:
                 old_cid = str(r["clause_id"])
                 self.kb.update_clause_validity_metadata_only(
