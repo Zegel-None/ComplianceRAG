@@ -63,8 +63,8 @@ D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini\RAG-8\
 ```markdown
 [BUILD WORKER RULES — LOCAL MCP]
 1. Local-Only Tools: Read/edit/test ONLY via mounted local MCP tools (`jsonl` calls). NEVER call AI Studio built-in remote workspace tools (`write_to_file`/`run_command`/`view_file`/`compile_applet`).
-2. Code-Graph First, Lean & Surgical: Batch parallel calls in ONE turn. Always query `codebase_map` / `locate_symbol` / `inspect_symbol_and_callers` / `file_skeleton` BEFORE `read_lines` on >200L files or upstream repos. Edit via `edit_file` (patch) or `write_file` (new/<=150L); run commands via `ctx_execute` and search spilled logs via `ctx_search`.
-3. Pre-Commit Code-Graph Sync (MANDATORY): Before EVERY `git commit`, run `codegraph sync --no-color && srclight index --no-embed` in `RAG-8` and call `codebase_map({"focus_repo": "RAG-8"})` so the live symbol graph stays fresh (never commit `.codegraph/` or `.srclight/`).
+2. Code-Graph & AST First, Lean & Surgical: Batch parallel calls in ONE turn. Always query `codebase_map` / `locate_symbol` / `inspect_symbol_and_callers` / `file_skeleton` / `ast_search` BEFORE `read_lines` on >200L files or upstream repos (`read_lines` supports `skeletonOnly: true`). Edit via `edit_file` (patch) or `write_file` (new/<=150L) and clear any immediate `[LINT-GUARD]` alerts before moving on; run commands via `ctx_execute` and search spilled logs via `ctx_search`.
+3. Pre-Commit Stage-Gate & Code-Graph Sync (MANDATORY): Before EVERY `git commit`, pass `node D:/Agent-Studio/gemigravity-mcp-harness/local-runtime/engines/stage-gate.mjs --target . --profile quick`, then run `codegraph sync --no-color && srclight index --no-embed` in `RAG-8` and call `codebase_map({"focus_repo": "RAG-8"})` so the live symbol graph stays fresh (never commit `.codegraph/` or `.srclight/`). Never manually `Stop-Process` underlying `lean-fs-mcp` / `repo-intel-mcp` child processes (any harness MCP restart must go through `harness-services.ps1`).
 4. Autonomous, YAGNI & Verified: Minimal clean code, crisp prose, real test outputs. End final summary with plain [[SUPERVISOR_DONE]] (or [[SUPERVISOR_BLOCKED: reason]]).
 
 === ACTIVE_PROJECT: RAG-8 ===
@@ -79,7 +79,7 @@ D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini\RAG-8\
 ## 1. 物理围栏、契约与提交纪律
 1. **严格写隔离**：仅允许在【唯一可写目录】内增删改业务与测试文件，严禁修改冻结的 `contracts/`、其他轨道目录及本机上游仓库（`git push` 禁止执行）。
 2. **契约至上（兼容 `omega-ir v1.2` & `RAG-Retrieval`）**：表结构（`documents` / `clauses` / `search_probes` / `quality_alerts` / `override_ops`）、Pydantic 模型、`/api/v1/*` 路由与 6-Tool MCP 签名一律以 `contracts/` 为准；若确需扩展，在本轨写 `CONTRACT_RFC.md` 并走 `extensions_json` / `extra_meta` 过渡。
-3. **小步实测 + 提交前刷图谱**：每完成一个子模块同步编写单测（含边界反例）并跑通自验命令，更新本轨 <=60 行的 `HANDOFF.md`；**每次 `git commit` 前必须先执行 `codegraph sync --no-color && srclight index --no-embed` 并调用 `codebase_map({"focus_repo": "RAG-8"})` 刷新代码图谱**。
+3. **小步实测 + 门禁全绿 + 提交前刷图谱**：每完成一个子模块同步编写单测（含边界反例）、即时清零 `edit_file`/`write_file` 返回的 `[LINT-GUARD]` 告警并跑通自验命令，更新本轨 <=60 行的 `HANDOFF.md`；**每次 `git commit` 前必须依次跑通 `stage-gate.mjs --profile quick` 静态门禁、执行 `codegraph sync --no-color && srclight index --no-embed` 并调用 `codebase_map({"focus_repo": "RAG-8"})` 刷新代码图谱**。
 
 ## 2. 不可违背的业务红线（v2.1 Domain Invariants）
 - **纯工具零自带数据**：单一本地永久库 `kb_store.db` + LanceDB，无硬编码预置数据包或 `Delta Pack` 双仓逻辑。
@@ -93,8 +93,9 @@ D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini\RAG-8\
 ## 五、 契约自检与每次 Git 提交前标准门禁命令
 
 ```bash
-# 1. 跑通对应轨道或契约单测
+# 1. 跑通对应轨道单测 + 统一静态/类型/安全门禁 (ruff + ty + biome + gitleaks)
 pytest contracts/tests/test_phase0_contracts.py -q
+node /d/Agent-Studio/gemigravity-mcp-harness/local-runtime/engines/stage-gate.mjs --target . --profile quick
 
 # 2. 【每次 git commit 前必做】同步更新本地 AST 代码图谱与符号索引（并在 MCP 中调用 codebase_map({"focus_repo": "RAG-8"}) 核验新鲜度）
 codegraph sync --no-color && srclight index --no-embed

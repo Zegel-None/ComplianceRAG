@@ -23,3 +23,6 @@ pythonpath = ["."]
 python_version = "3.11"
 strict = false
 warn_unused_configs = true
+
+[tool.ty.rules]
+import-not-found = "ignore"

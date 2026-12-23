@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -16,7 +16,12 @@ from contracts.api.routes_stub import (
     ReaderLookupResponse,
     build_workbench_router,
 )
-from contracts.py.enums import BackupExportScope, DocRole, GenreAdapterId, ValidityStatus
+from contracts.py.enums import (
+    BackupExportScope,
+    DocRole,
+    GenreAdapterId,
+    ValidityStatus,
+)
 from contracts.py.models import (
     BatchIngestRequest,
     EvidenceClauseHit,
@@ -154,10 +159,10 @@ class MockWorkbenchGateway:
             raise HTTPException(status_code=404, detail="alert_id not found")
         return {"item": item.model_dump(), "raw_pdf_url": f"/api/v1/reader/raw-pdf/{item.doc_id}", "overlays": []}
 
-    async def resolve_ocr_anomaly(self, alert_id: str, action: str) -> dict[str, Any]:
+    async def resolve_ocr_anomaly(self, alert_id: str, action: Literal["FIXED", "IGNORED"]) -> dict[str, Any]:
         if alert_id not in self.anomalies:
             raise HTTPException(status_code=404, detail="alert_id not found")
-        self.anomalies[alert_id].review_status = action  # type: ignore[assignment]
+        self.anomalies[alert_id].review_status = action
         return {"alert_id": alert_id, "review_status": action}
 
     async def list_kb_docs(self, enterprise_id: str | None) -> list[dict[str, Any]]:

@@ -6,7 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Annotated, Any, Literal, Protocol, cast
 
 from fastapi import APIRouter, FastAPI, HTTPException, Query
 from fastapi.responses import Response
@@ -64,7 +64,7 @@ class WorkbenchApiProtocol(Protocol):
     async def get_ingest_job(self, job_id: str) -> IngestJobStatus: ...
     async def list_ocr_anomalies(self, only_pending: bool) -> list[OcrAnomalyItem]: ...
     async def get_anomaly_reconstruct_preview(self, alert_id: str) -> dict[str, Any]: ...
-    async def resolve_ocr_anomaly(self, alert_id: str, action: str) -> dict[str, Any]: ...
+    async def resolve_ocr_anomaly(self, alert_id: str, action: Literal["FIXED", "IGNORED"]) -> dict[str, Any]: ...
     async def list_kb_docs(self, enterprise_id: str | None) -> list[dict[str, Any]]: ...
     async def delete_kb_doc(self, doc_id: str) -> dict[str, Any]: ...
     async def lookup_clause_for_reader(self, anchor_uri_or_clause_id: str) -> ReaderLookupResponse: ...
@@ -150,8 +150,8 @@ def build_workbench_router(gw: WorkbenchApiProtocol) -> APIRouter:
 
     @router.post("/backup/export")
     async def backup_export(
-        scope: BackupExportScope = Query(BackupExportScope.PERSONAL_GENERAL_ONLY),
-        enterprise_id: str | None = Query(None),
+        scope: Annotated[BackupExportScope, Query()] = BackupExportScope.PERSONAL_GENERAL_ONLY,
+        enterprise_id: Annotated[str | None, Query()] = None,
     ) -> Response:
         filename, data = await gw.export_backup(scope, enterprise_id)
         return Response(
@@ -175,7 +175,7 @@ def export_openapi_schema(output_path: Path) -> None:
             return _noop
 
     app = FastAPI(title="RAG-8 Compliance Workbench API", version="2.1.0")
-    app.include_router(build_workbench_router(_Stub()))  # type: ignore[arg-type]
+    app.include_router(build_workbench_router(cast(WorkbenchApiProtocol, _Stub())))
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(json.dumps(app.openapi(), ensure_ascii=False, indent=2), encoding="utf-8")
 

@@ -10,7 +10,11 @@ import pytest
 
 from contracts.api.mcp_tools_stub import UniversalComplianceMcpTools
 from contracts.py.enums import DocRole, GenreAdapterId, ValidityStatus
-from contracts.py.models import CanonicalClauseCard, DocumentMetaRecord, SearchProbeChunk
+from contracts.py.models import (
+    CanonicalClauseCard,
+    DocumentMetaRecord,
+    SearchProbeChunk,
+)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SCHEMA_KB = (ROOT / "contracts" / "sql" / "schema_kb.sql").read_text(encoding="utf-8")
@@ -163,7 +167,10 @@ def test_live_omega_ir_and_rag_retrieval_compatibility() -> None:
     # If rag_retrieval is importable in venv, verify SQLite schema & IndexedChunk 1-to-1 compatibility
     try:
         from rag_retrieval.models import IndexedChunk
-        from rag_retrieval.sqlite_index import ensure_patch_vault_schema, ensure_retrieval_sqlite_schema
+        from rag_retrieval.sqlite_index import (
+            ensure_patch_vault_schema,
+            ensure_retrieval_sqlite_schema,
+        )
 
         ensure_retrieval_sqlite_schema(conn)
         ensure_patch_vault_schema(conn)

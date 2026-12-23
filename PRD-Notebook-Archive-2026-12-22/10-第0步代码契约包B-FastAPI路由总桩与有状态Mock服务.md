@@ -1,7 +1,7 @@
 # 第 0 步全局只读代码契约包（Part B）：通用 Agent MCP 工具桩、本地工作台 FastAPI 路由总桩与 Mock 服务（v2.1 兼容 omega-ir v1.2 & RAG-Retrieval 定稿版）
 
-> **落盘目标目录**：`D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini\RAG-8\contracts\api\`
-> 本契约包已与已落盘并通过 FastAPI `TestClient` 全路由冒烟验证的 `contracts/api/*` 100% 字节级同步：统一本地工作台路由 `/api/v1/*`（已自动导出 `contracts/ts/openapi.json` 与 `contracts/ts/api_types.d.ts`）与 6 个不挑宿主的通用 MCP Tool 契约（对永久库 `kb_store` 严格只读）。
+> **落盘目标目录**：`D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini\RAG-8\contractspi\`
+> 本契约包已与已落盘并通过 FastAPI `TestClient` 全路由冒烟验证及 `stage-gate (ruff+ty+biome+gitleaks)` 静态门禁的 `contracts/api/*` 100% 字节级同步：统一本地工作台路由 `/api/v1/*`（已自动导出 `contracts/ts/openapi.json` 与 `contracts/ts/api_types.d.ts`）与 6 个不挑宿主的通用 MCP Tool 契约（对永久库 `kb_store` 严格只读）。
 
 ---
 
@@ -72,7 +72,7 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Annotated, Any, Literal, Protocol, cast
 
 from fastapi import APIRouter, FastAPI, HTTPException, Query
 from fastapi.responses import Response
@@ -130,7 +130,7 @@ class WorkbenchApiProtocol(Protocol):
     async def get_ingest_job(self, job_id: str) -> IngestJobStatus: ...
     async def list_ocr_anomalies(self, only_pending: bool) -> list[OcrAnomalyItem]: ...
     async def get_anomaly_reconstruct_preview(self, alert_id: str) -> dict[str, Any]: ...
-    async def resolve_ocr_anomaly(self, alert_id: str, action: str) -> dict[str, Any]: ...
+    async def resolve_ocr_anomaly(self, alert_id: str, action: Literal["FIXED", "IGNORED"]) -> dict[str, Any]: ...
     async def list_kb_docs(self, enterprise_id: str | None) -> list[dict[str, Any]]: ...
     async def delete_kb_doc(self, doc_id: str) -> dict[str, Any]: ...
     async def lookup_clause_for_reader(self, anchor_uri_or_clause_id: str) -> ReaderLookupResponse: ...
@@ -216,8 +216,8 @@ def build_workbench_router(gw: WorkbenchApiProtocol) -> APIRouter:
 
     @router.post("/backup/export")
     async def backup_export(
-        scope: BackupExportScope = Query(BackupExportScope.PERSONAL_GENERAL_ONLY),
-        enterprise_id: str | None = Query(None),
+        scope: Annotated[BackupExportScope, Query()] = BackupExportScope.PERSONAL_GENERAL_ONLY,
+        enterprise_id: Annotated[str | None, Query()] = None,
     ) -> Response:
         filename, data = await gw.export_backup(scope, enterprise_id)
         return Response(
@@ -241,7 +241,7 @@ def export_openapi_schema(output_path: Path) -> None:
             return _noop
 
     app = FastAPI(title="RAG-8 Compliance Workbench API", version="2.1.0")
-    app.include_router(build_workbench_router(_Stub()))  # type: ignore[arg-type]
+    app.include_router(build_workbench_router(cast(WorkbenchApiProtocol, _Stub())))
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(json.dumps(app.openapi(), ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -263,7 +263,7 @@ if __name__ == "__main__":
 from __future__ import annotations
 
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -275,7 +275,12 @@ from contracts.api.routes_stub import (
     ReaderLookupResponse,
     build_workbench_router,
 )
-from contracts.py.enums import BackupExportScope, DocRole, GenreAdapterId, ValidityStatus
+from contracts.py.enums import (
+    BackupExportScope,
+    DocRole,
+    GenreAdapterId,
+    ValidityStatus,
+)
 from contracts.py.models import (
     BatchIngestRequest,
     EvidenceClauseHit,
@@ -413,10 +418,10 @@ class MockWorkbenchGateway:
             raise HTTPException(status_code=404, detail="alert_id not found")
         return {"item": item.model_dump(), "raw_pdf_url": f"/api/v1/reader/raw-pdf/{item.doc_id}", "overlays": []}
 
-    async def resolve_ocr_anomaly(self, alert_id: str, action: str) -> dict[str, Any]:
+    async def resolve_ocr_anomaly(self, alert_id: str, action: Literal["FIXED", "IGNORED"]) -> dict[str, Any]:
         if alert_id not in self.anomalies:
             raise HTTPException(status_code=404, detail="alert_id not found")
-        self.anomalies[alert_id].review_status = action  # type: ignore[assignment]
+        self.anomalies[alert_id].review_status = action
         return {"alert_id": alert_id, "review_status": action}
 
     async def list_kb_docs(self, enterprise_id: str | None) -> list[dict[str, Any]]:
