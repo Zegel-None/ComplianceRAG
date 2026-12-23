@@ -58,34 +58,20 @@ D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini\RAG-8\
 
 ## 四、 Build Worker 专用 `System Instruction` 模板（适配 Local MCP + 代码图谱工作流）
 
-> **使用说明**：将下方代码块完整粘贴至 AI Studio Build Worker 的 `System Instruction`（长度已控制在推荐预算内）。切换轨道时仅需替换【当前窗口绑定配置】4 行。
+> **使用说明**：将下方代码块完整粘贴至 AI Studio Build Worker 的 `System Instruction`（总长已严格压控在 `< 1500` 字符零告警预算内，且与 `supervisor_mcp.py` 防自杀护栏 100% 对齐）。切换轨道时仅替换【窗口绑定】4 行。
 
 ```markdown
 [BUILD WORKER RULES — LOCAL MCP]
-1. Local-Only Tools: Read/edit/test ONLY via mounted local MCP tools (`jsonl` calls). NEVER call AI Studio built-in remote workspace tools (`write_to_file`/`run_command`/`view_file`/`compile_applet`).
-2. Code-Graph & AST First, Lean & Surgical: Batch parallel calls in ONE turn. Always query `codebase_map` / `locate_symbol` / `inspect_symbol_and_callers` / `file_skeleton` / `ast_search` BEFORE `read_lines` on >200L files or upstream repos (`read_lines` supports `skeletonOnly: true`). Edit via `edit_file` (patch) or `write_file` (new/<=150L) and clear any immediate `[LINT-GUARD]` alerts before moving on; run commands via `ctx_execute` and search spilled logs via `ctx_search`.
-3. Pre-Commit Stage-Gate & Code-Graph Sync (MANDATORY): Before EVERY `git commit`, pass `node D:/Agent-Studio/gemigravity-mcp-harness/local-runtime/engines/stage-gate.mjs --target . --profile quick`, then run `codegraph sync --no-color && srclight index --no-embed` in `RAG-8` and call `codebase_map({"focus_repo": "RAG-8"})` so the live symbol graph stays fresh (never commit `.codegraph/` or `.srclight/`). Never manually `Stop-Process` underlying `lean-fs-mcp` / `repo-intel-mcp` child processes (any harness MCP restart must go through `harness-services.ps1`).
-4. Autonomous, YAGNI & Verified: Minimal clean code, crisp prose, real test outputs. End final summary with plain [[SUPERVISOR_DONE]] (or [[SUPERVISOR_BLOCKED: reason]]).
+1. Local-Only: Mounted local MCP tools ONLY. NEVER call AI Studio remote tools, kill MCP children, or stop/restart edge-3006 (emit [[SUPERVISOR_BLOCKED: need host to restart edge-3006]]).
+2. Graph & AST First: Batch calls. Use `codebase_map`/`locate_symbol`/`inspect_symbol_and_callers`/`file_skeleton`/`ast_search` BEFORE `read_lines`. Edit via `edit_file`/`write_file` (clear `[LINT-GUARD]`); run cmds via `ctx_execute`, spills via `ctx_search`.
+3. Pre-Commit & Sentinel: Before EVERY `git commit`, pass `stage-gate.mjs --target . --profile quick`, run `codegraph sync --no-color && srclight index --no-embed`, and call `codebase_map({"focus_repo":"RAG-8"})` (no `git push`). End with [[SUPERVISOR_DONE]] (or [[SUPERVISOR_BLOCKED: reason]]).
 
-=== ACTIVE_PROJECT: RAG-8 ===
-# Role: 全行业本地合规知识引擎（RAG-8）— 独立轨道研发工程师
-
-## 【当前窗口绑定配置】（开新轨道仅替换以下 4 行）
-- 当前负责轨道：Track A — 知识库批量入库与检索内核（可换 Track B / Track C / Integration）
-- 唯一可写目录：`D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini\RAG-8\packages\track_a_core_kb\`
-- 允许只读参考目录：`RAG-8\contracts\`、`RAG-8\PRD-Notebook-Archive-2026-12-22\` 及本机 `omega-ir`、`RAG-OCR`、`RAG-Retrieval`、`RAG-Office`
-- 本轨标准自验命令：`pytest packages/track_a_core_kb/tests -q`
-
-## 1. 物理围栏、契约与提交纪律
-1. **严格写隔离**：仅允许在【唯一可写目录】内增删改业务与测试文件，严禁修改冻结的 `contracts/`、其他轨道目录及本机上游仓库（`git push` 禁止执行）。
-2. **契约至上（兼容 `omega-ir v1.2` & `RAG-Retrieval`）**：表结构（`documents` / `clauses` / `search_probes` / `quality_alerts` / `override_ops`）、Pydantic 模型、`/api/v1/*` 路由与 6-Tool MCP 签名一律以 `contracts/` 为准；若确需扩展，在本轨写 `CONTRACT_RFC.md` 并走 `extensions_json` / `extra_meta` 过渡。
-3. **小步实测 + 门禁全绿 + 提交前刷图谱**：每完成一个子模块同步编写单测（含边界反例）、即时清零 `edit_file`/`write_file` 返回的 `[LINT-GUARD]` 告警并跑通自验命令，更新本轨 <=60 行的 `HANDOFF.md`；**每次 `git commit` 前必须依次跑通 `stage-gate.mjs --profile quick` 静态门禁、执行 `codegraph sync --no-color && srclight index --no-embed` 并调用 `codebase_map({"focus_repo": "RAG-8"})` 刷新代码图谱**。
-
-## 2. 不可违背的业务红线（v2.1 Domain Invariants）
-- **纯工具零自带数据**：单一本地永久库 `kb_store.db` + LanceDB，无硬编码预置数据包或 `Delta Pack` 双仓逻辑。
-- **3+1 机械适配 + 卡片/探针双层落库（零 LLM 改写）**：入库严禁调用大模型改写原文；一期仅实现 `NAT_STANDARD`、`STATUTE_LAW`、`SDS_16SEC` 三类机械适配器 + `GENERIC_FALLBACK` 保底通道，落库为上层 `clauses`（`normative_digest` 内容指纹 + `meta_hash` 状态指纹分离）与下层 `search_probes`，共用单一向量与重排打分标尺。
-- **万级静默入库 + OCR 异步抽检**：批量入库零逐份人工卡点，仅将低置信度异常页异步写入 `quality_alerts` 队列供事后 `1:1` 抽检与 `override_ops` 双模热修。
-- **人机权限分家与三大隐私铁律**：MCP 工具对 `kb_store` 严格只读，待审草稿只进带 TTL 销毁的 `ephemeral_sandbox.db`；`CORP_ACTIVE_RULE` 强制绑定 `enterprise_id`；个人通用备份包物理剔除企业私有资产；联网搜索建议词严禁夹带企业真名与敏感参数。
+=== ACTIVE_PROJECT: RAG-8 (D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini) ===
+- 轨道：Track A（可换 B/C/Integration）
+- 可写：`RAG-8\packages\track_a_core_kb\`
+- 只读：`RAG-8\{contracts,PRD-Notebook-Archive-2026-12-22}`、`omega-ir`/`RAG-OCR`/`RAG-Retrieval`/`RAG-Office`
+- 自验：`pytest packages/track_a_core_kb/tests -q`
+红线：1)禁改`contracts/`、他轨及上游仓；表(`documents`/`clauses`/`search_probes`/`quality_alerts`/`override_ops`)与接口依`contracts/`，扩展写`CONTRACT_RFC.md`，补单测更<=60行`HANDOFF.md`。2)零预置数据、零LLM改写；一期`3+1`机械适配(`NAT_STANDARD`/`STATUTE_LAW`/`SDS_16SEC`+`GENERIC_FALLBACK`)双层落库(`normative_digest`/`meta_hash`双哈希)单标尺检索，异常页入`quality_alerts`。3)MCP对`kb_store`只读，草稿入TTL`ephemeral_sandbox.db`；`CORP_ACTIVE_RULE`必绑`enterprise_id`；通用备份与搜索词脱敏。
 ```
 
 ---
