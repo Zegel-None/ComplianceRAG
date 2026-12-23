@@ -8,7 +8,7 @@ version = "2.2.0"
 description = "Local multi-genre compliance knowledge engine & universal Agent review workbench"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
-license = {text = "MIT"}
+license = "MIT"
 dependencies = [
     "pydantic>=2.10",
     "fastapi>=0.110",
@@ -46,6 +46,9 @@ dev = [
 
 [project.scripts]
 compliancerag-server = "packages.integration_server.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["contracts*", "packages*"]
 
 [tool.pytest.ini_options]
 testpaths = ["contracts/tests", "packages", "bench"]
