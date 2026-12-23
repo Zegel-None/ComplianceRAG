@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Non-blocking 10k-file batch ingest state machine with OCR quality triage & amendment superseding."""
+"""Non-blocking batch ingest state machine bridging `RAG-OCR` hot worker, `RAG-Office`, & `omega-ir v1.2`."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import pathlib
 import re
 import shutil
 import sqlite3
+import tempfile
 import time
 import uuid
 from typing import Any, Literal
@@ -30,6 +31,7 @@ from .adapters import (
     NormalizedAdapterSource,
     build_default_adapter_registry,
 )
+from .bridges.ocr_worker_bridge import OcrWorkerBridge, register_bridge_for_atexit
 from .extractors import DocumentParseFailure, RawExtractedDoc, extract_raw_document
 from .hashing import normalize_std_code_safe, split_std_family_safe
 from .lance_index import LanceProbeIndex
@@ -37,7 +39,54 @@ from .ocr_probe import evaluate_ocr_quality
 from .region import is_international_doc
 from .sqlite_kb import SqliteKbStore
 
-SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".txt", ".md", ".html", ".htm", ".json"}
+SUPPORTED_EXTENSIONS = {
+    ".pdf",
+    ".docx",
+    ".xlsx",
+    ".xls",
+    ".xlsb",
+    ".ods",
+    ".txt",
+    ".md",
+    ".html",
+    ".htm",
+    ".json",
+}
+
+
+def render_pdf_bbox_png_pdfium(
+    pdf_path: pathlib.Path,
+    page_no: int,
+    bbox: list[float],
+    cache_dest: pathlib.Path,
+) -> pathlib.Path | None:
+    """Permissive (`pypdfium2` BSD/Apache-2.0 + `Pillow` MIT) PDF page/bbox PNG cropper (zero `pymupdf`)."""
+    if cache_dest.is_file():
+        return cache_dest
+    import pypdfium2 as pdfium
+
+    doc = pdfium.PdfDocument(str(pdf_path))
+    try:
+        n_pages = len(doc)
+        if n_pages == 0:
+            return None
+        idx = min(max(0, int(page_no) - 1), n_pages - 1)
+        page = doc[idx]
+        bitmap = page.render(scale=150.0 / 72.0)
+        pil_img = bitmap.to_pil()
+        w, h = pil_img.size
+        if len(bbox) >= 4:
+            x0 = int(max(0.0, min(1.0, float(bbox[0]))) * w)
+            y0 = int(max(0.0, min(1.0, float(bbox[1]))) * h)
+            x1 = int(max(0.0, min(1.0, float(bbox[2]))) * w)
+            y1 = int(max(0.0, min(1.0, float(bbox[3]))) * h)
+            if x1 - x0 >= 8 and y1 - y0 >= 8:
+                pil_img = pil_img.crop((x0, y0, x1, y1))
+        cache_dest.parent.mkdir(parents=True, exist_ok=True)
+        pil_img.save(cache_dest, format="PNG")
+        return cache_dest
+    finally:
+        doc.close()
 
 
 def discover_ingest_files(paths: list[str]) -> list[pathlib.Path]:
@@ -62,7 +111,7 @@ def discover_ingest_files(paths: list[str]) -> list[pathlib.Path]:
 
 
 class BatchIngestEngine:
-    """Batch non-blocking ingest pipeline writing dual-layer cards/probes & async quality_alerts."""
+    """Batch non-blocking ingest pipeline writing dual-layer cards/probes, 9 omega-ir tables, & vault assets."""
 
     def __init__(
         self,
@@ -71,6 +120,7 @@ class BatchIngestEngine:
         registry: AdapterRegistry | None = None,
         *,
         vault_dir: pathlib.Path | None = None,
+        ocr_bridge: OcrWorkerBridge | None = None,
     ) -> None:
         self.kb = sqlite_kb
         self.lance = lance_index
@@ -81,6 +131,12 @@ class BatchIngestEngine:
             self.vault_dir = sqlite_kb.db_path.parent / "vault"
         else:
             self.vault_dir = None
+        self.ocr_bridge = ocr_bridge or OcrWorkerBridge()
+        register_bridge_for_atexit(self.ocr_bridge)
+
+    def close(self) -> float:
+        """Close the persistent `RAG-OCR` hot worker bridge and return post-exit GPU VRAM (MB)."""
+        return self.ocr_bridge.close()
 
     def create_job(self, req: BatchIngestRequest) -> tuple[str, list[pathlib.Path]]:
         if req.doc_role == DocRole.CORP_ACTIVE_RULE and not req.enterprise_id:
@@ -129,11 +185,20 @@ class BatchIngestEngine:
         auto_passed = 0
         low_conf_warn = 0
         failed = 0
+        peak_gpu_mb = 0.0
+        default_layer = AUTHORITY_TO_CORPUS_LAYER[req.authority_tier]
+        staging_root = pathlib.Path(tempfile.mkdtemp(prefix=f"rag8_stage_{job_id}_"))
 
         try:
             for fpath in files:
                 try:
-                    extracted = extract_raw_document(fpath)
+                    extracted = extract_raw_document(
+                        fpath,
+                        ocr_bridge=self.ocr_bridge,
+                        staging_root=staging_root,
+                        corpus_layer=default_layer,
+                    )
+                    peak_gpu_mb = max(peak_gpu_mb, extracted.peak_gpu_memory_mb, self.ocr_bridge.peak_gpu_memory_mb)
                     q_flag = self._ingest_single_extracted(extracted, req=req, job_id=job_id)
                     if q_flag == OcrQualityFlag.AUTO_PASSED:
                         auto_passed += 1
@@ -143,30 +208,45 @@ class BatchIngestEngine:
                     failed += 1
 
                 elapsed_ms = max(1, int((time.perf_counter() - t0) * 1000))
+                peak_gpu_mb = max(peak_gpu_mb, self.ocr_bridge.peak_gpu_memory_mb)
                 with self.kb.lock, self.kb.conn:
                     self.kb.conn.execute(
                         "UPDATE ingest_jobs SET auto_passed_files = ?, low_conf_warn_files = ?, "
-                        "failed_files = ?, total_elapsed_ms = ? WHERE job_id = ?",
-                        (auto_passed, low_conf_warn, failed, elapsed_ms, job_id),
+                        "failed_files = ?, peak_gpu_memory_mb = ?, total_elapsed_ms = ? WHERE job_id = ?",
+                        (auto_passed, low_conf_warn, failed, round(peak_gpu_mb, 2), elapsed_ms, job_id),
                     )
         except Exception:
             elapsed_ms = max(1, int((time.perf_counter() - t0) * 1000))
+            peak_gpu_mb = max(peak_gpu_mb, self.ocr_bridge.peak_gpu_memory_mb)
             with self.kb.lock, self.kb.conn:
                 self.kb.conn.execute(
                     "UPDATE ingest_jobs SET auto_passed_files = ?, low_conf_warn_files = ?, "
-                    "failed_files = ?, total_elapsed_ms = ?, job_status = 'FAILED', finished_at = ? "
-                    "WHERE job_id = ?",
-                    (auto_passed, low_conf_warn, failed, elapsed_ms, int(time.time()), job_id),
+                    "failed_files = ?, peak_gpu_memory_mb = ?, total_elapsed_ms = ?, "
+                    "job_status = 'FAILED', finished_at = ? WHERE job_id = ?",
+                    (auto_passed, low_conf_warn, failed, round(peak_gpu_mb, 2), elapsed_ms, int(time.time()), job_id),
                 )
             raise
+        finally:
+            # Always shut down hot RAG-OCR GPU worker at batch end so WDDM VRAM residual drops to 0.0 MB
+            self.ocr_bridge.close()
+            shutil.rmtree(staging_root, ignore_errors=True)
 
         elapsed_ms = max(1, int((time.perf_counter() - t0) * 1000))
         job_status = "FAILED" if (len(files) > 0 and failed == len(files)) else "COMPLETED"
         with self.kb.lock, self.kb.conn:
             self.kb.conn.execute(
                 "UPDATE ingest_jobs SET auto_passed_files = ?, low_conf_warn_files = ?, failed_files = ?, "
-                "total_elapsed_ms = ?, job_status = ?, finished_at = ? WHERE job_id = ?",
-                (auto_passed, low_conf_warn, failed, elapsed_ms, job_status, int(time.time()), job_id),
+                "peak_gpu_memory_mb = ?, total_elapsed_ms = ?, job_status = ?, finished_at = ? WHERE job_id = ?",
+                (
+                    auto_passed,
+                    low_conf_warn,
+                    failed,
+                    round(peak_gpu_mb, 2),
+                    elapsed_ms,
+                    job_status,
+                    int(time.time()),
+                    job_id,
+                ),
             )
         return self.get_job_status(job_id)
 
@@ -216,6 +296,80 @@ class BatchIngestEngine:
         except OSError:
             return src_path_str
 
+    def _copy_staged_assets_to_vault(self, asset_dir: pathlib.Path | None, doc_id: str) -> None:
+        if self.vault_dir is None or asset_dir is None or not asset_dir.is_dir():
+            return
+        vault_doc_dir = self.vault_dir / doc_id
+        vault_doc_dir.mkdir(parents=True, exist_ok=True)
+        if asset_dir.resolve() == vault_doc_dir.resolve():
+            return
+        for item in asset_dir.rglob("*"):
+            if not item.is_file():
+                continue
+            rel = item.relative_to(asset_dir)
+            dst = vault_doc_dir / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(item, dst)
+
+    def _ensure_pdf_alert_crops_in_vault(
+        self,
+        *,
+        doc_id: str,
+        pdf_path_str: str,
+        alerts: list[Any],
+        artifacts: list[dict[str, Any]],
+    ) -> None:
+        """Ensure every PDF `OcrAnomalyItem` has a real PNG crop in `vault/{doc_id}/alerts/` & `artifacts`."""
+        if self.vault_dir is None or not pdf_path_str:
+            return
+        pdf_file = pathlib.Path(pdf_path_str)
+        if not pdf_file.is_file() or pdf_file.suffix.lower() != ".pdf":
+            return
+        vault_doc_dir = self.vault_dir / doc_id
+        seen_art_rels = {str(a.get("rel_path") or "") for a in artifacts if a.get("rel_path")}
+
+        for idx, al in enumerate(alerts):
+            rel = str(al.raw_crop_image_rel_path or "").strip()
+            if rel and (vault_doc_dir / rel).is_file():
+                if rel not in seen_art_rels:
+                    seen_art_rels.add(rel)
+                    artifacts.append(
+                        {
+                            "artifact_id": f"{doc_id}::art_alert_{idx}",
+                            "doc_id": doc_id,
+                            "owner_clause_id": al.owner_clause_id,
+                            "artifact_kind": "alert_raw_crop",
+                            "rel_path": rel,
+                            "media_type": "image/png",
+                            "page_no": al.page_no,
+                            "locator": {"page": al.page_no, "bbox": al.bbox},
+                            "metadata": {"alert_id": al.alert_id, "reason": al.reason},
+                        }
+                    )
+                continue
+
+            safe_aid = re.sub(r"[^A-Za-z0-9._-]+", "_", al.alert_id).strip("_") or f"alert_{idx}"
+            target_rel = f"alerts/{safe_aid}_raw.png"
+            target_abs = vault_doc_dir / target_rel
+            rendered = render_pdf_bbox_png_pdfium(pdf_file, al.page_no, al.bbox, target_abs)
+            if rendered is not None and rendered.is_file():
+                al.raw_crop_image_rel_path = target_rel
+                if target_rel not in seen_art_rels:
+                    seen_art_rels.add(target_rel)
+                    artifacts.append(
+                        {
+                            "artifact_id": f"{doc_id}::art_alert_{idx}",
+                            "doc_id": doc_id,
+                            "owner_clause_id": al.owner_clause_id,
+                            "artifact_kind": "alert_raw_crop",
+                            "rel_path": target_rel,
+                            "media_type": "image/png",
+                            "page_no": al.page_no,
+                            "locator": {"page": al.page_no, "bbox": al.bbox},
+                            "metadata": {"alert_id": al.alert_id, "reason": al.reason},
+                        }
+                    )
+
     def _ingest_single_extracted(
         self,
         extracted: RawExtractedDoc,
@@ -223,7 +377,8 @@ class BatchIngestEngine:
         req: BatchIngestRequest,
         job_id: str,
     ) -> OcrQualityFlag:
-        handoff_doc = (extracted.handoff_payload or {}).get("document", {}) if isinstance(extracted.handoff_payload, dict) else {}
+        raw_hdoc = extracted.handoff_payload.get("document") if isinstance(extracted.handoff_payload, dict) else None
+        handoff_doc: dict[str, Any] = raw_hdoc if isinstance(raw_hdoc, dict) else {}
         doc_id = str(handoff_doc.get("doc_id") or f"doc_{extracted.file_sha256[:12]}")
         corpus_layer = str(handoff_doc.get("corpus_layer") or AUTHORITY_TO_CORPUS_LAYER[req.authority_tier])
         lang = req.language_hint if req.language_hint != "auto" else self._infer_lang(extracted.full_text)
@@ -237,12 +392,25 @@ class BatchIngestEngine:
                 m_ver = re.fullmatch(r"v(\d+)", version_tag)
                 version_tag = f"v{int(m_ver.group(1)) + 1}" if m_ver else f"{version_tag}_rev"
 
+        doc_ext_raw = handoff_doc.get("extensions")
+        doc_ext: dict[str, Any] = doc_ext_raw if isinstance(doc_ext_raw, dict) else {}
+        ocr_ext_raw = doc_ext.get("rag_ocr")
+        ocr_ext: dict[str, Any] = ocr_ext_raw if isinstance(ocr_ext_raw, dict) else {}
+        raw_std_from_handoff = str(
+            handoff_doc.get("std_code_raw") or ocr_ext.get("standard_code_raw") or ""
+        )
+        if raw_std_from_handoff.upper() == "UNKNOWN":
+            raw_std_from_handoff = ""
+
+        raw_title = str(handoff_doc.get("title") or "").strip()
+        eff_title = extracted.title_hint if (not raw_title or raw_title.isdigit() or raw_title.upper() == "UNKNOWN") else raw_title
+
         src = NormalizedAdapterSource(
             doc_id=doc_id,
-            title=str(handoff_doc.get("title") or extracted.title_hint),
+            title=eff_title,
             corpus_layer=corpus_layer,
             norm_std_code=str(handoff_doc.get("norm_std_code") or "UNKNOWN_STD"),
-            std_code_raw=str(handoff_doc.get("std_code_raw") or ""),
+            std_code_raw=raw_std_from_handoff,
             version_tag=version_tag,
             authority_tier=req.authority_tier.value,
             language=lang,
@@ -254,6 +422,10 @@ class BatchIngestEngine:
 
         adapter = self.registry.resolve(src, hint=req.adapter_hint)
         doc_subject = adapter.extract_doc_subject(src)
+        if adapter.adapter_id == "SDS_16SEC":
+            chem_name = str(doc_subject.get("chemical_name_zh") or doc_subject.get("chemical_name_en") or "").strip()
+            if chem_name and chem_name not in src.title:
+                src.title = f"{chem_name} - {src.title}"
         std_raw = str(doc_subject.get("std_code_raw") or doc_subject.get("doc_code") or src.std_code_raw)
         norm_code = normalize_std_code_safe(str(doc_subject.get("norm_std_code") or std_raw or src.title))
         if norm_code == "UNKNOWN_STD":
@@ -267,16 +439,27 @@ class BatchIngestEngine:
         cards, probes = adapter.compile_cards_and_probes(src, doc_subject)
         q_flag, q_score, alerts = evaluate_ocr_quality(extracted, doc_id=doc_id, doc_title=src.title)
 
-        # Bind alerts on a page to the first clause on that page when owner_clause_id is unset
+        # Bind alerts to compiled cards on the same page when owner_clause_id is unset or upstream-scoped
+        card_id_set = {c.clause_id for c in cards}
         clause_by_page: dict[int, str] = {}
+        clause_by_path: dict[str, str] = {}
         for c in cards:
             pg = int(c.locator.get("page", 1))
             clause_by_page.setdefault(pg, c.clause_id)
+            clause_by_path.setdefault(c.clause_path, c.clause_id)
+
+        upstream_cid_to_path: dict[str, str] = {}
+        if extracted.handoff_envelope is not None:
+            for u_cl in extracted.handoff_envelope.clauses:
+                upstream_cid_to_path[u_cl.clause_id] = u_cl.clause_path
+
         for al in alerts:
-            if not al.owner_clause_id:
+            if al.owner_clause_id and al.owner_clause_id not in card_id_set:
+                mapped_path = upstream_cid_to_path.get(al.owner_clause_id, "")
+                al.owner_clause_id = clause_by_path.get(mapped_path) or clause_by_page.get(al.page_no)
+            elif not al.owner_clause_id:
                 al.owner_clause_id = clause_by_page.get(al.page_no)
 
-        # Collect citations & figure artifacts from cards
         citations, artifacts = self._collect_citations_and_artifacts(doc_id, cards)
 
         region = req.region_code
@@ -284,6 +467,13 @@ class BatchIngestEngine:
             region = "INTL"
 
         managed_source_path = self._snapshot_to_vault(extracted.file_path, doc_id)
+        self._copy_staged_assets_to_vault(extracted.asset_dir, doc_id)
+        self._ensure_pdf_alert_crops_in_vault(
+            doc_id=doc_id,
+            pdf_path_str=managed_source_path or extracted.file_path,
+            alerts=alerts,
+            artifacts=artifacts,
+        )
 
         doc_record = DocumentMetaRecord(
             doc_id=doc_id,
@@ -307,9 +497,35 @@ class BatchIngestEngine:
 
         self.lance.delete_doc_probes(doc_id)
         self.kb.upsert_document_bundle(
-            doc_record, cards, probes, alerts=alerts, citations=citations, artifacts=artifacts, job_id=job_id
+            doc_record,
+            cards,
+            probes,
+            alerts=alerts,
+            citations=citations,
+            artifacts=artifacts,
+            canonical_batch=extracted.canonical_batch,
+            handoff_envelope=extracted.handoff_envelope,
+            raw_tables=extracted.tables,
+            total_pages=extracted.total_pages,
+            job_id=job_id,
         )
-        self.lance.upsert_probes(probes)
+        try:
+            self.lance.upsert_probes(probes)
+            self.kb.record_outbox_and_watermark(
+                op_type="UPSERT_CHUNKS",
+                payload={"doc_id": doc_id, "probe_count": len(probes)},
+                lance_version=self.lance.table_version,
+                probes=probes,
+                status="COMMITTED",
+            )
+        except Exception:
+            self.kb.record_outbox_and_watermark(
+                op_type="UPSERT_CHUNKS",
+                payload={"doc_id": doc_id, "probe_count": len(probes)},
+                lance_version=self.lance.table_version,
+                status="FAILED",
+            )
+            raise
 
         # If this document is an amendment sheet ('修改单'), supersede matching older clauses in the same std_family
         if doc_subject.get("is_amendment"):
@@ -397,37 +613,49 @@ class BatchIngestEngine:
         path_to_cid = {c.clause_path: c.clause_id for c in cards}
         citations: list[dict[str, Any]] = []
         artifacts: list[dict[str, Any]] = []
+        seen_art_ids: set[str] = set()
         for c in cards:
             for cit in c.extensions.get("citations", []):
                 dst_code = str(cit.get("dst_norm_code") or c.norm_std_code)
                 dst_path = str(cit.get("dst_clause_path") or "")
                 edge_t = str(cit.get("edge_type") or "CROSS_REF")
-                citations.append({
-                    "src_clause_id": c.clause_id,
-                    "dst_norm_code": dst_code,
-                    "dst_clause_path": dst_path,
-                    "edge_type": edge_t,
-                })
-                # Record reciprocal reverse link within the same statute so obligation <-> penalty is 1-hop both ways
+                citations.append(
+                    {
+                        "src_clause_id": c.clause_id,
+                        "dst_norm_code": dst_code,
+                        "dst_clause_path": dst_path,
+                        "edge_type": edge_t,
+                    }
+                )
                 rev_cid = path_to_cid.get(dst_path)
                 if rev_cid and dst_code == c.norm_std_code:
-                    citations.append({
-                        "src_clause_id": rev_cid,
-                        "dst_norm_code": c.norm_std_code,
-                        "dst_clause_path": c.clause_path,
-                        "edge_type": f"{edge_t}_REV",
-                    })
+                    citations.append(
+                        {
+                            "src_clause_id": rev_cid,
+                            "dst_norm_code": c.norm_std_code,
+                            "dst_clause_path": c.clause_path,
+                            "edge_type": f"{edge_t}_REV",
+                        }
+                    )
             for idx, fg in enumerate(c.extensions.get("figure_assets", [])):
-                artifacts.append({
-                    "artifact_id": str(fg.get("figure_id") or f"{c.clause_id}::fig_{idx}"),
-                    "doc_id": doc_id,
-                    "owner_clause_id": c.clause_id,
-                    "artifact_kind": "figure",
-                    "rel_path": str(fg.get("rel_path") or ""),
-                    "page_no": int(fg.get("page_no") or c.locator.get("page", 1)),
-                    "locator": {"page": int(fg.get("page_no", 1)), "bbox": fg.get("bbox", [0.1, 0.2, 0.9, 0.7])},
-                    "metadata": {"caption": str(fg.get("caption") or "附图")},
-                })
+                raw_fid = str(fg.get("figure_id") or f"fig_{idx}")
+                aid = raw_fid if raw_fid.startswith(f"{doc_id}::") else f"{c.clause_id}::{raw_fid}"
+                if aid in seen_art_ids:
+                    continue
+                seen_art_ids.add(aid)
+                artifacts.append(
+                    {
+                        "artifact_id": aid,
+                        "doc_id": doc_id,
+                        "owner_clause_id": c.clause_id,
+                        "artifact_kind": "figure",
+                        "rel_path": str(fg.get("rel_path") or ""),
+                        "media_type": "image/png",
+                        "page_no": int(fg.get("page_no") or c.locator.get("page", 1)),
+                        "locator": {"page": int(fg.get("page_no", 1)), "bbox": fg.get("bbox", [0.1, 0.2, 0.9, 0.7])},
+                        "metadata": {"caption": str(fg.get("caption") or "附图")},
+                    }
+                )
         return citations, artifacts
 
     @staticmethod

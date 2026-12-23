@@ -10,15 +10,35 @@ from contracts.py.enums import GenreAdapterId
 from contracts.py.models import CanonicalClauseCard, SearchProbeChunk
 
 from ..hashing import normalize_std_code_safe
-from .base import cn_numeral_to_int, coerce_adapter_source, make_card_and_probe
+from .base import (
+    bind_figures_to_clause_slots,
+    bind_tables_to_clause_slots,
+    cn_numeral_to_int,
+    coerce_adapter_source,
+    compile_standalone_table_cards,
+    format_tables_for_card_and_probes,
+    make_card_and_probe,
+)
 
 CN_SDS_STATUTORY_BASIS = "CN_GB_T_16483_GBZ_2_1"
 
 _STANDARD_16_TITLES: dict[int, str] = {
-    1: "化学品及企业标识", 2: "危险性概述", 3: "成分/组成信息", 4: "急救措施",
-    5: "消防措施", 6: "泄漏应急处理", 7: "操作处置与储存", 8: "接触控制和个体防护",
-    9: "理化特性", 10: "稳定性和反应性", 11: "毒理学信息", 12: "生态学信息",
-    13: "废弃处置", 14: "运输信息", 15: "法规信息", 16: "其他信息",
+    1: "化学品及企业标识",
+    2: "危险性概述",
+    3: "成分/组成信息",
+    4: "急救措施",
+    5: "消防措施",
+    6: "泄漏应急处理",
+    7: "操作处置与储存",
+    8: "接触控制和个体防护",
+    9: "理化特性",
+    10: "稳定性和反应性",
+    11: "毒理学信息",
+    12: "生态学信息",
+    13: "废弃处置",
+    14: "运输信息",
+    15: "法规信息",
+    16: "其他信息",
 }
 _SDS_SEC_HEAD_RE = re.compile(
     r"^\s*(?:第\s*([一二三四五六七八九十\d]{1,3})\s*部分|Section\s+(\d{1,2}))\s*[:：.\-\s]*([^\n]{0,60})$",
@@ -26,8 +46,11 @@ _SDS_SEC_HEAD_RE = re.compile(
 )
 _CAS_RE = re.compile(r"\b(\d{2,7})-(\d{2})-(\d)\b")
 _CHEM_ZH_RE = re.compile(r"(?:化学品中文名|中文名称|产品中文名|品名|物质名称)\s*[:：]\s*([^\n|｜;；]{2,60})")
-_CHEM_EN_RE = re.compile(r"(?:化学品英文名|英文名称|Product\s+name|Substance\s+name|Chemical\s+name)\s*[:：]\s*([^\n|｜;；]{2,80})", re.IGNORECASE)
-_ALIAS_RE = re.compile(r"(?:别名|俗名|Synonyms?)\s*[:：]\s*([^\n]{2,80})", re.IGNORECASE)
+_CHEM_EN_RE = re.compile(
+    r"(?:化学品英文名|英文名称|Product\s+name|Substance\s+name|Chemical\s+name)\s*[:：]\s*([^\n|｜;；]{2,80})",
+    re.IGNORECASE,
+)
+_ALIAS_RE = re.compile(r"(?:别名|俗名|俗称|商品名|Synonyms?)\s*[:：]\s*([^\n]{2,100})", re.IGNORECASE)
 
 
 def is_valid_cas_number(cas: str) -> bool:
@@ -42,7 +65,7 @@ def is_valid_cas_number(cas: str) -> bool:
 
 
 class Sds16SecAdapter:
-    """Segments 16-section SDS & stamps [ChemName | CAS | China Statutory Basis | Sec N] on every probe."""
+    """Segments 16-section SDS & stamps [ChemName | CAS | China Statutory Basis | Sec N] on every card & table."""
 
     adapter_id = GenreAdapterId.SDS_16SEC
 
@@ -50,9 +73,15 @@ class Sds16SecAdapter:
         src = coerce_adapter_source(handoff_or_batch)
         text = f"{src.title}\n{src.full_text[:6000]}"
         score = 0.0
-        if re.search(r"化学品安全技术说明书|安全技术说明书|Safety\s+Data\s+Sheet|\bSDS\b|\bMSDS\b", text, re.IGNORECASE):
+        if re.search(
+            r"化学品安全技术说明书|安全技术说明书|Safety\s+Data\s+Sheet|\bSDS\b|\bMSDS\b",
+            text,
+            re.IGNORECASE,
+        ):
             score += 0.55
-        sec_matches = len(re.findall(r"(?m)^\s*(?:第\s*[一二三四五六七八九十\d]{1,3}\s*部分|Section\s+\d{1,2})\b", text, re.IGNORECASE))
+        sec_matches = len(
+            re.findall(r"(?m)^\s*(?:第\s*[一二三四五六七八九十\d]{1,3}\s*部分|Section\s+\d{1,2})\b", text, re.IGNORECASE)
+        )
         if sec_matches >= 3:
             score += 0.35
         elif sec_matches >= 1:
@@ -70,8 +99,12 @@ class Sds16SecAdapter:
 
         chem_zh = m_zh.group(1).strip() if m_zh else ""
         if not chem_zh:
-            # Fallback: strip '安全技术说明书' / 'SDS' from title
-            cleaned_title = re.sub(r"(?:化学品)?安全技术说明书|Safety\s+Data\s+Sheet|\bMSDS\b|\bSDS\b", "", src.title, flags=re.IGNORECASE).strip(" -_—()（）《》")
+            cleaned_title = re.sub(
+                r"(?:化学品)?安全技术说明书|Safety\s+Data\s+Sheet|\bMSDS\b|\bSDS\b",
+                "",
+                src.title,
+                flags=re.IGNORECASE,
+            ).strip(" -_—()（）《》")
             if any("\u4e00" <= c <= "\u9fff" for c in cleaned_title):
                 chem_zh = cleaned_title
         chem_en = m_en.group(1).strip() if m_en else ""
@@ -114,6 +147,8 @@ class Sds16SecAdapter:
         chem_label = f"{chem_zh} ({chem_en})" if (chem_zh and chem_en) else (chem_zh or chem_en or src.title)
         cas_list: list[str] = list(doc_subject.get("cas_numbers") or [])
         cas_str = ",".join(cas_list) if cas_list else "未列明"
+        aliases_list: list[str] = list(doc_subject.get("aliases") or [])
+        alias_tag = f" | 俗称:{','.join(aliases_list)}" if aliases_list else ""
 
         sections: dict[int, dict[str, Any]] = {}
         curr_sec: int | None = None
@@ -132,68 +167,96 @@ class Sds16SecAdapter:
                     if sec_no is not None and 1 <= sec_no <= 16:
                         curr_sec = sec_no
                         sec_title = m_sec.group(3).strip() or _STANDARD_16_TITLES.get(sec_no, f"Section {sec_no}")
-                        sections.setdefault(sec_no, {
-                            "sec_no": sec_no,
-                            "sec_title": sec_title,
-                            "lines": [ln],
-                            "page_no": blk.page_no,
-                            "bbox": blk.bbox,
-                        })
+                        sections.setdefault(
+                            sec_no,
+                            {
+                                "sec_no": sec_no,
+                                "clause_path": f"sec_{sec_no:02d}",
+                                "sec_title": sec_title,
+                                "lines": [ln],
+                                "page_no": blk.page_no,
+                                "bbox": blk.bbox,
+                                "locator_type": blk.locator_type,
+                                "locator": blk.locator,
+                            },
+                        )
                         continue
                 if curr_sec is None:
                     curr_sec = 1
-                    sections.setdefault(1, {
-                        "sec_no": 1,
-                        "sec_title": _STANDARD_16_TITLES[1],
-                        "lines": [],
-                        "page_no": blk.page_no,
-                        "bbox": blk.bbox,
-                    })
+                    sections.setdefault(
+                        1,
+                        {
+                            "sec_no": 1,
+                            "clause_path": "sec_01",
+                            "sec_title": _STANDARD_16_TITLES[1],
+                            "lines": [],
+                            "page_no": blk.page_no,
+                            "bbox": blk.bbox,
+                            "locator_type": blk.locator_type,
+                            "locator": blk.locator,
+                        },
+                    )
                 sections[curr_sec]["lines"].append(ln)
 
-        tables_by_page: dict[int, list[Any]] = {}
-        for tb in src.tables:
-            tables_by_page.setdefault(tb.page_no, []).append(tb)
+        ordered_secs = [sections[k] for k in sorted(sections.keys())]
+        bound_tables, orphan_tables = bind_tables_to_clause_slots(src.tables, ordered_secs)
+        bound_figures = bind_figures_to_clause_slots(src.figures, ordered_secs)
 
         cards: list[CanonicalClauseCard] = []
         probes: list[SearchProbeChunk] = []
 
-        for sec_no in sorted(sections.keys()):
-            sec = sections[sec_no]
+        if orphan_tables:
+            o_cards, o_probes = compile_standalone_table_cards(
+                src,
+                orphan_tables,
+                doc_label=f"{chem_label} | CAS:{cas_str} | 中国法定口径(GB/T 16483 & GBZ 2.1)",
+                probe_kind="sds_table_row",
+            )
+            cards.extend(o_cards)
+            probes.extend(o_probes)
+
+        for slot_idx, sec in enumerate(ordered_secs):
+            sec_no = int(sec["sec_no"])
             cpath = f"sec_{sec_no:02d}"
             sec_title = str(sec["sec_title"])
-            body = "\n".join(sec["lines"])
+            base_body = "\n".join(sec["lines"])
             pg = int(sec["page_no"])
-            # Mandatory global chemical + CAS + China statutory basis header stamp on EVERY section & row probe!
-            stamp = f"[{chem_label} | CAS:{cas_str} | 中国法定口径(GB/T 16483 & GBZ 2.1) | 第{sec_no}部分:{sec_title}]"
+            stamp = f"[{chem_label}{alias_tag} | CAS:{cas_str} | 中国法定口径(GB/T 16483 & GBZ 2.1) | 第{sec_no}部分:{sec_title}]"
 
             sub_probes: list[tuple[str, str]] = []
             if len(sec["lines"]) > 2:
                 for ln_txt in sec["lines"][1:]:
                     if len(ln_txt) >= 6:
                         sub_probes.append(("sds_section_prop", f"{stamp} {ln_txt}"))
-            for tb in tables_by_page.pop(pg, []):
-                for r in tb.rows:
-                    if any(r):
-                        kv = ", ".join(
-                            f"{tb.headers[i] if i < len(tb.headers) else f'col{i}'}={v}"
-                            for i, v in enumerate(r)
-                            if v
-                        )
-                        sub_probes.append(("sds_table_row", f"{stamp} {tb.caption}: {kv}"))
+
+            body_with_tables, rich_html, tbl_probes = format_tables_for_card_and_probes(
+                base_body,
+                bound_tables.get(slot_idx, []),
+                probe_prefix=stamp,
+                probe_kind="sds_table_row",
+            )
+            sub_probes.extend(tbl_probes)
+
+            ext_dict: dict[str, Any] = {"sds_subject": doc_subject}
+            fig_list = bound_figures.get(slot_idx, [])
+            if fig_list:
+                ext_dict["figure_assets"] = fig_list
 
             card, cl_probes = make_card_and_probe(
                 src,
                 clause_path=cpath,
-                body_text=body,
+                body_text=body_with_tables,
+                rich_content=rich_html,
                 probe_prefix=stamp,
                 title=f"第{sec_no}部分 {sec_title}",
-                chapter_crumb=f"第{sec_no}部分 {sec_title}",
+                chapter_crumb=f"{chem_label} | CAS:{cas_str} | 第{sec_no}部分 {sec_title}",
                 page_no=pg,
                 bbox=sec["bbox"],
+                locator_type=str(sec.get("locator_type") or "pdf_bbox"),
+                locator=sec.get("locator") or None,
                 chunk_kind="sds_section",
                 extra_probe_texts=sub_probes,
-                extensions={"sds_subject": doc_subject},
+                extensions=ext_dict,
             )
             cards.append(card)
             probes.extend(cl_probes)

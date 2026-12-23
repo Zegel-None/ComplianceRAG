@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import pathlib
 
-import pymupdf as fitz
 import pytest
 
 from contracts.api.routes_stub import HotfixRequest
@@ -19,28 +18,27 @@ from contracts.py.enums import (
 from contracts.py.models import BatchIngestRequest, SearchKbRequest
 from contracts.py.protocols import CoreKbProtocol
 from packages.track_a_core_kb import CoreKbService
+from packages.track_a_core_kb.tests._pdf_helpers import write_multipage_vector_pdf
 
 
 def _make_12page_pdf_with_ocr_garble_on_p12(pdf_path: pathlib.Path) -> None:
-    doc = fitz.open()
+    pages: list[str] = []
     for pg_idx in range(1, 13):
-        page = doc.new_page(width=595, height=842)
         if pg_idx == 1:
             text = (
                 "GB 50016-2014 建筑设计防火规范\n"
                 "3 厂房和仓库\n"
                 "3.4.1 甲类厂房与重要公共建筑的防火间距不应小于 50m。\n"
                 "条文说明\n"
-                "3.4.1 本条为强制性条文，甲类厂房火灾危险性极高，必须严格保证50m间距。\n"
+                "3.4.1 本条为强制性条文，甲类厂房火灾危险性极高，必须严格保证50m间距。"
             )
         elif pg_idx == 12:
             # Low-confidence garbled OCR characters on page 12 to trigger quality_alerts
             text = "3.12.1 防爆泄压面积计算公式：□□□ C=0.110 m2/m3 □□□"
         else:
             text = f"3.{pg_idx}.1 一般厂房安全疏散通道第 {pg_idx} 节正常条文要求，通道净宽不宜小于 1.4m。"
-        page.insert_text((50, 72), text, fontname="china-s", fontsize=11)
-    doc.save(str(pdf_path))
-    doc.close()
+        pages.append(text)
+    write_multipage_vector_pdf(pdf_path, pages)
 
 
 @pytest.mark.asyncio
@@ -160,25 +158,21 @@ async def test_bm01_protocol_batch_ingest_and_dual_mode_hotfix(tmp_path: pathlib
 async def test_bm02_amendment_superseding_explanation_and_figures(tmp_path: pathlib.Path) -> None:
     svc = CoreKbService(tmp_path / "ws_bm02")
 
-    # Base standard PDF with embedded drawing/figure rectangle + 条文说明
+    # Base standard PDF with embedded schematic figure + 条文说明
     base_pdf = tmp_path / "GB50160_2018.pdf"
-    doc = fitz.open()
-    pg = doc.new_page(width=595, height=842)
-    pg.insert_text(
-        (50, 70),
-        "GB 50160-2018 石油化工企业设计防火标准\n"
-        "5.2.1 液化烃罐组与全厂性重要设施的防火间距不应小于 60m（见图 5.2.1 总平面布置示意图）。\n"
-        "条文说明\n"
-        "5.2.1 液化烃泄漏扩散距离远，须严格控制防火间距。\n",
-        fontname="china-s",
-        fontsize=11,
+    write_multipage_vector_pdf(
+        base_pdf,
+        [
+            (
+                "GB 50160-2018 石油化工企业设计防火标准\n"
+                "5.2.1 液化烃罐组与全厂性重要设施的防火间距不应小于 60m（见图 5.2.1 总平面布置示意图）。\n"
+                "图 5.2.1 总平面布置示意图\n"
+                "条文说明\n"
+                "5.2.1 液化烃泄漏扩散距离远，须严格控制防火间距。"
+            )
+        ],
+        figure_pages={1},
     )
-    # Insert raster pixmap image so extractor captures RawFigureRef for 1-hop figure_assets
-    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 120, 90), False)
-    pix.clear_with(200)
-    pg.insert_image(fitz.Rect(80, 220, 320, 380), pixmap=pix)
-    doc.save(str(base_pdf))
-    doc.close()
 
     await svc.start_batch_ingest(BatchIngestRequest(folder_or_file_paths=[str(base_pdf)]))
 

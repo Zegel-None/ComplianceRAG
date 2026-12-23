@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""GENERIC_FALLBACK mechanical adapter: conservative L1/L2 heading or page-segment card builder."""
+"""GENERIC_FALLBACK mechanical adapter: conservative L1/L2 heading, spreadsheet sheet, & cross-page table card builder."""
 
 from __future__ import annotations
 
@@ -10,16 +10,24 @@ from contracts.py.enums import GenreAdapterId
 from contracts.py.models import CanonicalClauseCard, SearchProbeChunk
 
 from ..hashing import normalize_std_code_safe
-from .base import coerce_adapter_source, make_card_and_probe
+from .base import (
+    bind_figures_to_clause_slots,
+    bind_tables_to_clause_slots,
+    coerce_adapter_source,
+    compile_standalone_table_cards,
+    format_tables_for_card_and_probes,
+    make_card_and_probe,
+)
 
 _EXPLICIT_L1_L2_HEAD_RE = re.compile(
-    r"^\s*(?:[一二三四五六七八九十]+[、.]\s*[^\n]{2,50}|（[一二三四五六七八九十]+）\s*[^\n]{2,50}|\d+(?:\.\d+)?\s+[^\n]{2,50})$"
+    r"^\s*(?:[一二三四五六七八九十]+[、.]\s*[^\n]{2,60}|（[一二三四五六七八九十]+）\s*[^\n]{2,60}|\d+(?:\.\d+)?\s+[^\n]{2,60})$"
 )
 _DOC_NO_RE = re.compile(r"\b(Q/[A-Za-z0-9._-]+|[A-Z]{2,}[-_][A-Z0-9_-]{3,})\b")
 
 
 class GenericFallbackAdapter:
-    """Conservative fallback: cuts only on explicit 1/2-level headings or bounded segments without guessing deep trees."""
+    """Conservative fallback: cuts on explicit 1/2-level headings, spreadsheet sheets, or bounded segments,
+    attaching all cross-page/pure-table pages & rich Markdown/HTML table bodies with zero drops."""
 
     adapter_id = GenreAdapterId.GENERIC_FALLBACK
 
@@ -57,56 +65,95 @@ class GenericFallbackAdapter:
             txt = blk.text.strip()
             if not txt:
                 continue
-            is_top_heading = blk.is_heading or bool(_EXPLICIT_L1_L2_HEAD_RE.match(txt.splitlines()[0]))
-            if is_top_heading or curr is None or sum(len(x) for x in curr["lines"]) > 900:
-                heading_label = txt.splitlines()[0][:60] if is_top_heading else (curr["heading"] if curr else doc_title)
+
+            # Group Excel `row_record` blocks cleanly by worksheet name
+            if blk.locator_type == "xlsx_cell":
+                sheet_name = str(blk.locator.get("sheet") or blk.clause_path_hint.split("/", 1)[0] or "Sheet1")
+                if curr is None or curr.get("sheet_name") != sheet_name or sum(len(x) for x in curr["lines"]) > 2400:
+                    seg_idx = len(segments) + 1
+                    curr = {
+                        "idx": seg_idx,
+                        "clause_path": f"{sheet_name}_seg_{seg_idx:02d}",
+                        "heading": f"工作表 {sheet_name}",
+                        "sheet_name": sheet_name,
+                        "lines": [txt],
+                        "page_no": blk.page_no,
+                        "bbox": blk.bbox,
+                        "is_bold": blk.is_bold,
+                        "locator_type": blk.locator_type,
+                        "locator": blk.locator,
+                    }
+                    segments.append(curr)
+                else:
+                    curr["lines"].append(txt)
+                continue
+
+            first_line = txt.splitlines()[0]
+            is_top_heading = blk.is_heading or bool(_EXPLICIT_L1_L2_HEAD_RE.match(first_line))
+            if is_top_heading or curr is None or curr.get("sheet_name") is not None or sum(len(x) for x in curr["lines"]) > 900:
+                heading_label = first_line[:60] if is_top_heading else (curr["heading"] if curr else doc_title)
+                seg_idx = len(segments) + 1
                 curr = {
-                    "idx": len(segments) + 1,
+                    "idx": seg_idx,
+                    "clause_path": f"seg_{seg_idx:03d}",
                     "heading": heading_label,
+                    "sheet_name": None,
                     "lines": [txt],
                     "page_no": blk.page_no,
                     "bbox": blk.bbox,
                     "is_bold": blk.is_bold,
+                    "locator_type": blk.locator_type,
+                    "locator": blk.locator,
                 }
                 segments.append(curr)
             else:
                 curr["lines"].append(txt)
+                if blk.is_bold:
+                    curr["is_bold"] = True
 
-        tables_by_page: dict[int, list[Any]] = {}
-        for tb in src.tables:
-            tables_by_page.setdefault(tb.page_no, []).append(tb)
+        bound_tables, orphan_tables = bind_tables_to_clause_slots(src.tables, segments)
+        bound_figures = bind_figures_to_clause_slots(src.figures, segments)
 
         cards: list[CanonicalClauseCard] = []
         probes: list[SearchProbeChunk] = []
 
-        for seg in segments:
-            cpath = f"seg_{int(seg['idx']):03d}"
+        if orphan_tables:
+            o_cards, o_probes = compile_standalone_table_cards(
+                src, orphan_tables, doc_label=doc_title, probe_kind="table_row"
+            )
+            cards.extend(o_cards)
+            probes.extend(o_probes)
+
+        for slot_idx, seg in enumerate(segments):
+            cpath = str(seg["clause_path"])
             heading = str(seg["heading"])
-            body = "\n".join(seg["lines"])
+            base_body = "\n".join(seg["lines"])
             pg = int(seg["page_no"])
             prefix = f"[{doc_title} | {heading}]"
-            extra: list[tuple[str, str]] = []
-            for tb in tables_by_page.pop(pg, []):
-                for r in tb.rows:
-                    if any(r):
-                        kv = ", ".join(
-                            f"{tb.headers[i] if i < len(tb.headers) else f'col{i}'}={v}"
-                            for i, v in enumerate(r)
-                            if v
-                        )
-                        extra.append(("table_row", f"{prefix} {tb.caption}: {kv}"))
+
+            body_with_tables, rich_html, extra_probes = format_tables_for_card_and_probes(
+                base_body,
+                bound_tables.get(slot_idx, []),
+                probe_prefix=prefix,
+                probe_kind="table_row",
+            )
+            fig_list = bound_figures.get(slot_idx, [])
 
             card, cl_probes = make_card_and_probe(
                 src,
                 clause_path=cpath,
-                body_text=body,
+                body_text=body_with_tables,
+                rich_content=rich_html,
                 probe_prefix=prefix,
                 title=heading,
                 chapter_crumb=heading,
                 page_no=pg,
                 bbox=seg["bbox"],
+                locator_type=str(seg.get("locator_type") or "pdf_bbox"),
+                locator=seg.get("locator") or None,
                 is_mandatory_bold=bool(seg["is_bold"]),
-                extra_probe_texts=extra,
+                extra_probe_texts=extra_probes,
+                extensions={"figure_assets": fig_list} if fig_list else {},
             )
             cards.append(card)
             probes.extend(cl_probes)
