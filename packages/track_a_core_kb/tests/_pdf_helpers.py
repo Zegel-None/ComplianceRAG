@@ -8,6 +8,7 @@ import pathlib
 
 import betteroffice_docx
 import docx
+from docx.oxml.ns import qn
 from docx.shared import Inches, Pt
 from PIL import Image, ImageDraw
 
@@ -55,7 +56,9 @@ def write_multipage_vector_pdf(
             p = d.add_paragraph()
             p.paragraph_format.space_after = Pt(4)
             run = p.add_run(ln)
+            run.font.name = "SimSun"
             run.font.size = Pt(11)
+            run._element.get_or_add_rPr().get_or_add_rFonts().set(qn("w:eastAsia"), "SimSun")
         if figure_pages and idx in figure_pages and fig_bytes is not None and not inserted_fig:
             d.add_picture(io.BytesIO(fig_bytes), width=Inches(1.8))
 

@@ -13,7 +13,7 @@ from typing import Any
 import docx
 import docx_scalpel
 import lxml.etree as LET
-import pymupdf
+import pypdfium2 as pdfium
 import pytest
 import xlsxwriter
 from docx.oxml import parse_xml
@@ -27,6 +27,7 @@ from contracts.py.models import (
     EvidenceClauseHit,
     SearchKbRequest,
 )
+from packages.track_a_core_kb.tests._pdf_helpers import write_multipage_vector_pdf
 from packages.track_b_audit_mcp.citation_check import CitationPostChecker
 from packages.track_b_audit_mcp.docx_comments import extract_docx_comments
 from packages.track_b_audit_mcp.engine import TrackBAuditEngine
@@ -452,24 +453,26 @@ async def test_stage2b_xlsx_formula_drift_scanned_pdf_ocr_safety_caps_and_ref_ca
     )
     assert search_queries == ["《A公司劳保制度》"]  # Queried ONCE across multiple rows & supplement turns!
 
-    # 2. Scanned image-only PDF fallback via real RAG-OCR subprocess
-    vec_doc = pymupdf.open()
-    pg = vec_doc.new_page(width=595, height=842)
-    pg.insert_htmlbox(
-        pymupdf.Rect(48, 48, 545, 360),
-        "<h2>第一章 扫描版动火施工方案</h2>"
-        "<p>1.1 现场动火清理半径 8m，劳保按《A公司劳保制度》执行。</p>"
-        "<p>1.2 本次不配连续气体检测仪，参照 GB 30871-2022。</p>",
+    # 2. Scanned image-only PDF fallback via real RAG-OCR subprocess (permissive betteroffice_docx + pypdfium2 + Pillow)
+    tmp_vec_pdf = tmp_path / "tmp_vector_source.pdf"
+    write_multipage_vector_pdf(
+        tmp_vec_pdf,
+        [
+            (
+                "第一章 扫描版动火施工方案\n"
+                "1.1 现场动火清理半径 8m，劳保按《A公司劳保制度》执行。\n"
+                "1.2 本次不配连续气体检测仪，参照 GB 30871-2022。"
+            )
+        ],
     )
-    png_bytes = pg.get_pixmap(dpi=180).tobytes("png")
-    vec_doc.close()
+    pdf_doc = pdfium.PdfDocument(str(tmp_vec_pdf))
+    try:
+        pil_page = pdf_doc[0].render(scale=180.0 / 72.0).to_pil().convert("RGB")
+    finally:
+        pdf_doc.close()
 
     scanned_pdf = tmp_path / "scanned_contractor_plan.pdf"
-    scan_doc = pymupdf.open()
-    spg = scan_doc.new_page(width=595, height=842)
-    spg.insert_image(pymupdf.Rect(0, 0, 595, 842), stream=png_bytes)
-    scan_doc.save(str(scanned_pdf))
-    scan_doc.close()
+    pil_page.save(str(scanned_pdf), format="PDF", resolution=180.0)
 
     _, ocr_slices = parse_draft_file(scanned_pdf)
     assert len(ocr_slices) >= 2

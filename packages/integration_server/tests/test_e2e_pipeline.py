@@ -12,6 +12,7 @@ import pathlib
 import sqlite3
 import subprocess
 import sys
+import time
 import zipfile
 from urllib.parse import parse_qs, urlparse
 
@@ -31,7 +32,12 @@ def _write(p: pathlib.Path, text: str) -> pathlib.Path:
 
 
 def _ingest(rag8: Rag8Client, paths: list[pathlib.Path], **extra: object) -> dict:
-    return rag8.api("POST", "/ingest/batch", json={"folder_or_file_paths": [str(p) for p in paths], **extra})
+    job = rag8.api("POST", "/ingest/batch", json={"folder_or_file_paths": [str(p) for p in paths], **extra})
+    deadline = time.monotonic() + 120.0
+    while job["job_status"] == "RUNNING" and time.monotonic() < deadline:
+        time.sleep(0.1)
+        job = rag8.api("GET", f"/ingest/jobs/{job['job_id']}")
+    return job
 
 
 def _search(rag8: Rag8Client, query: str, **extra: object) -> dict:
@@ -179,8 +185,13 @@ def _seed_enterprise_a(rag8: Rag8Client, tmp_path: pathlib.Path) -> dict[str, st
     hot = _write(tmp_path / "A公司动火安全管理规定.md", "# A公司动火安全管理规定\n"
                  "4.1 动火点周围清理半径不得小于 15m，必须配备连续气体检测仪（A厂家规绝密参数）。\n")
     ppe = _write(tmp_path / "A公司劳保制度.md", "# A公司劳保制度\n2.1 动火作业人员必须穿戴阻燃服与防护面屏。\n")
-    rag8.api("POST", "/ingest/batch", json={"folder_or_file_paths": [str(hot), str(ppe)], "doc_role": "CORP_ACTIVE_RULE",
-                                             "authority_tier": "CORP_BINDING", "enterprise_id": "ent_a"})
+    _ingest(
+        rag8,
+        [hot, ppe],
+        doc_role="CORP_ACTIVE_RULE",
+        authority_tier="CORP_BINDING",
+        enterprise_id="ent_a",
+    )
     old = _write(tmp_path / "旧车间改造施工方案.md", "# 旧车间改造施工方案（2024 历史存档）\n1.1 动火清理半径 5m 即可。\n")
     _ingest(rag8, [old], doc_role="HISTORICAL_ARCHIVE", enterprise_id="ent_a")
     docs = {d["title"]: d["doc_id"] for d in rag8.api("GET", "/docs")}

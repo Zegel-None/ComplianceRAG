@@ -10,8 +10,9 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
 from packages.track_b_audit_mcp import ComplianceMcpServer
+from packages.track_b_audit_mcp.mcp_server import SUPPORTED_MCP_PROTOCOL_VERSIONS
 
-SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
+SUPPORTED_PROTOCOL_VERSIONS = SUPPORTED_MCP_PROTOCOL_VERSIONS
 
 
 class NegotiatingMcpServer(ComplianceMcpServer):

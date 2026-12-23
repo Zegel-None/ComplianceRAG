@@ -131,7 +131,7 @@ def query_pid_gpu_memory_mb(pid: int) -> float:
 
 
 def _cleanup_bridge_resources(
-    proc: subprocess.Popen[str] | None,
+    proc: subprocess.Popen[bytes] | None,
     job_handle: int | None,
     stderr_file: Any | None,
 ) -> None:
@@ -140,7 +140,7 @@ def _cleanup_bridge_resources(
             if proc.poll() is None:
                 if proc.stdin:
                     with contextlib.suppress(OSError):
-                        proc.stdin.write(json.dumps({"cmd": "shutdown"}) + "\n")
+                        proc.stdin.write((json.dumps({"cmd": "shutdown"}) + "\n").encode("utf-8"))
                         proc.stdin.flush()
                 try:
                     proc.wait(timeout=4.0)
@@ -164,7 +164,7 @@ class OcrWorkerBridge:
     def __init__(self, hardware_profile: HardwareProfileName | None = None) -> None:
         self.hardware_profile: HardwareProfileName = hardware_profile or get_hardware_profile()
         self._lock = threading.RLock()
-        self._proc: subprocess.Popen[str] | None = None
+        self._proc: subprocess.Popen[bytes] | None = None
         self._job_handle: int | None = None
         self._stderr_file: Any | None = None
         self._finalizer: weakref.finalize[Any, Any] | None = None
@@ -201,8 +201,6 @@ class OcrWorkerBridge:
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=stderr_tmp,
-                text=True,
-                encoding="utf-8",
                 creationflags=CREATE_NO_WINDOW_FLAG,
                 env=env,
             )
@@ -218,7 +216,7 @@ class OcrWorkerBridge:
                     raise
 
             assert proc.stdout is not None
-            ready_line = proc.stdout.readline().strip()
+            ready_line = proc.stdout.readline().decode("utf-8", errors="replace").strip()
             if not ready_line:
                 stderr_tail = self._read_stderr_tail(stderr_tmp)
                 _cleanup_bridge_resources(proc, job_handle, stderr_tmp)
@@ -302,9 +300,9 @@ class OcrWorkerBridge:
             self.start()
             assert self._proc is not None and self._proc.stdin is not None and self._proc.stdout is not None
             try:
-                self._proc.stdin.write(json.dumps(req_payload, ensure_ascii=False) + "\n")
+                self._proc.stdin.write((json.dumps(req_payload, ensure_ascii=False) + "\n").encode("utf-8"))
                 self._proc.stdin.flush()
-                resp_line = self._proc.stdout.readline().strip()
+                resp_line = self._proc.stdout.readline().decode("utf-8", errors="replace").strip()
             except OSError as exc:
                 stderr_tail = self._read_stderr_tail(self._stderr_file)
                 self._close_locked()
@@ -581,8 +579,6 @@ def extract_or_reconstruct_page_preview(
                     cwd=str(ocr_repo),
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
-                    text=True,
-                    encoding="utf-8",
                     creationflags=CREATE_NO_WINDOW_FLAG,
                     env=env,
                 )

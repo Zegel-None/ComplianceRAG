@@ -312,7 +312,9 @@ def test_ocr_crop_png_reader_artifacts_sandbox_status_backup_restore_and_host_pi
 
     # 2) Reader artifacts: stream auto-extracted PDF figure PNG + custom HTML Office preview + 404 + path traversal guard
     kb_conn = rag8.runtime.kb.kb.conn
-    fig_row = kb_conn.execute("SELECT artifact_id, doc_id FROM artifacts WHERE artifact_kind = 'figure' LIMIT 1").fetchone()
+    fig_row = kb_conn.execute(
+        "SELECT artifact_id, doc_id FROM artifacts WHERE artifact_kind IN ('figure', 'figure_crop') LIMIT 1"
+    ).fetchone()
     assert fig_row is not None
     art_resp = rag8.http.get(f"/api/v1/reader/artifacts/{fig_row['artifact_id']}")
     assert art_resp.status_code == 200

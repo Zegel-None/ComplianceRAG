@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """LanceDB 1024-dim probe store (1:1 `RAG_CHUNKS_SCHEMA`), offline Jieba dual-field Tantivy BM25, & Qwen3 embedder.
 
-REDLINE: Zero pseudo-hash vectors (`_hash_embed_one` and `_BILINGUAL_CONCEPT_PAIRS` physically removed).
+REDLINE: Zero pseudo-hash vectors or hardcoded bilingual concept tables — strictly real 1024-dim Qwen3 embeddings.
 Preserves exported symbol names (`LANCE_TABLE_NAME`, `LanceProbeIndex`, `UnifiedMultilingualEmbedder`,
 `build_rag_chunks_schema`) for zero-breakage compatibility with `integration_server/readonly_kb.py`.
 """

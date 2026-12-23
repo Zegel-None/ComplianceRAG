@@ -9,39 +9,33 @@ import sqlite3
 from typing import Any
 
 import docx
-import pymupdf as fitz
 from fastapi.testclient import TestClient
+
+from packages.track_a_core_kb.tests._pdf_helpers import write_multipage_vector_pdf
 
 
 def make_gb50016_pdf(path: pathlib.Path) -> None:
-    """NAT_STANDARD PDF: 3.4.1 + padding pages + page 12 miscut-image/garble anomaly + 条文说明."""
-    doc = fitz.open()
-    p1 = doc.new_page(width=595, height=842)
-    p1.insert_text(
-        (50, 70),
-        "GB 50016-2014 建筑设计防火规范\n1 范围\n本规范适用于新建、扩建和改建的工业与民用建筑。\n"
-        "3 厂房和仓库\n3.4.1 除满足下列条件外，严禁在甲类厂房内设置办公室：\n"
-        "a) 采用耐火极限不低于 3.00h 的防爆墙隔开；\nb) 独立设置安全出口。",
-        fontname="china-s",
-        fontsize=11,
-    )
+    """NAT_STANDARD PDF (permissive betteroffice_docx): 3.4.1 + schematic figure + page 12 garble anomaly + 条文说明."""
+    pages: list[str] = [
+        (
+            "GB 50016-2014 建筑设计防火规范\n"
+            "1 范围\n"
+            "本规范适用于新建、扩建和改建的工业与民用建筑。\n"
+            "3 厂房和仓库\n"
+            "3.4.1 除满足下列条件外，严禁在甲类厂房内设置办公室：\n"
+            "a) 采用耐火极限不低于 3.00h 的防爆墙隔开；\n"
+            "b) 独立设置安全出口。\n"
+            "图 3.4.1 甲类厂房防爆墙隔断构造示意图"
+        )
+    ]
     for i in range(2, 12):
-        pg = doc.new_page(width=595, height=842)
-        pg.insert_text((50, 70), f"3.4.{i} 一般防火构造条文第 {i} 项规定。", fontname="china-s", fontsize=11)
-    p12 = doc.new_page(width=595, height=842)
-    p12.insert_text((50, 70), "3.4.12 防爆泄压面积计算要求：乱码□□□", fontname="china-s", fontsize=11)
-    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 120, 40), False)
-    pix.clear_with(200)
-    p12.insert_image(fitz.Rect(50, 300, 480, 420), pixmap=pix)
-    p13 = doc.new_page(width=595, height=842)
-    p13.insert_text(
-        (50, 70),
-        "附：条文说明\n3.4.1 本条为强制性条文，明确了甲类厂房严禁设办公室的否定前提与防爆墙例外条件。",
-        fontname="china-s",
-        fontsize=11,
+        pages.append(f"3 厂房和仓库\n3.4.{i} 一般防火构造条文第 {i} 项规定。")
+    pages.append("3.4.12 防爆泄压面积计算要求：\n乱码□□□ C=0.110 m2/m3 □□□")
+    pages.append(
+        "附：条文说明\n"
+        "3.4.1 本条为强制性条文，明确了甲类厂房严禁设办公室的否定前提与防爆墙例外条件。"
     )
-    doc.save(str(path))
-    doc.close()
+    write_multipage_vector_pdf(path, pages, figure_pages={1})
 
 
 def make_generic_docx(path: pathlib.Path) -> None:

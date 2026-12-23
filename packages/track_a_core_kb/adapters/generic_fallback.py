@@ -40,7 +40,7 @@ class GenericFallbackAdapter:
         head = f"{src.std_code_raw}\n{src.title}\n{src.full_text[:1500]}"
         m_no = _DOC_NO_RE.search(head)
         doc_code = src.std_code_raw or (m_no.group(1) if m_no else "")
-        norm_code = normalize_std_code_safe(doc_code or src.title)
+        norm_code = normalize_std_code_safe(doc_code) if doc_code else "UNKNOWN_STD"
         return {
             "doc_title": src.title,
             "doc_code": doc_code,

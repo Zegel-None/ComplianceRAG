@@ -28,7 +28,6 @@ from contracts.api.routes_stub import (
     HotfixRequest,
     HotfixResponse,
     NoteRecord,
-    OverlayBox,
     PurgeSandboxResponse,
     ReaderLookupResponse,
     ReconstructPreviewResponse,
@@ -65,24 +64,6 @@ def _http_errors[**P, T](fn: Callable[P, Awaitable[T]]) -> Callable[P, Awaitable
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     return wrapper
-
-
-def _normalize_overlay(ov: dict[str, Any]) -> OverlayBox:
-    """Cross-track glue: normalize Track A overlay dict into v2.2 contract `OverlayBox`."""
-    raw_loc = ov.get("locator")
-    loc: dict[str, Any] = raw_loc if isinstance(raw_loc, dict) else {}
-    raw_bbox = ov.get("bbox") if isinstance(ov.get("bbox"), list) else loc.get("bbox")
-    bbox = [float(v) for v in raw_bbox[:4]] if isinstance(raw_bbox, list) else []
-    raw_text = ov.get("text")
-    text_val = raw_text if isinstance(raw_text, str) else str(ov.get("body_text") or "")
-    conf = ov.get("confidence", loc.get("confidence"))
-    return OverlayBox(
-        bbox=bbox,
-        text=text_val,
-        confidence=float(conf) if isinstance(conf, (int, float)) else None,
-        clause_id=str(ov["clause_id"]) if ov.get("clause_id") is not None else None,
-        clause_path=str(ov.get("clause_path") or ""),
-    )
 
 
 def _to_doc_item(raw: dict[str, Any]) -> DocumentListItem:
@@ -166,14 +147,7 @@ class WorkbenchGateway:
     @_http_errors
     async def get_anomaly_reconstruct_preview(self, alert_id: str) -> ReconstructPreviewResponse:
         preview = await self._kb.get_anomaly_reconstruct_preview(alert_id)
-        item = OcrAnomalyItem.model_validate(preview["item"])
-        return ReconstructPreviewResponse(
-            item=item,
-            raw_pdf_url=preview.get("raw_pdf_url"),
-            crop_image_url=preview.get("crop_image_url") or f"/api/v1/ocr-review/{alert_id}/crop.png",
-            reconstructed_image_url=preview.get("reconstructed_image_url"),
-            overlays=[_normalize_overlay(o) for o in preview.get("overlays") or []],
-        )
+        return ReconstructPreviewResponse.model_validate(preview)
 
     @_http_errors
     async def stream_ocr_crop_png(self, alert_id: str) -> bytes | pathlib.Path:

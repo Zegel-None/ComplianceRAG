@@ -70,11 +70,20 @@ def test_mcp_streamable_http_transport(rag8: Rag8Client) -> None:
     init = rag8.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t"}})
     assert init["result"]["protocolVersion"] == "2025-06-18"
     assert init["result"]["serverInfo"]["name"] == "rag8-compliance-mcp"
+    assert "get_active_enterprise_context" in init["result"]["instructions"]
+    assert "prompts" in init["result"]["capabilities"]
     legacy = rag8.rpc("initialize", {"protocolVersion": "2024-11-05"})
     assert legacy["result"]["protocolVersion"] == "2024-11-05"
 
     tools = rag8.rpc("tools/list")["result"]["tools"]
     assert {t["name"] for t in tools} == EXPECTED_TOOLS
+
+    prompts = rag8.rpc("prompts/list")["result"]["prompts"]
+    assert {p["name"] for p in prompts} == {"compliance_qa", "audit_long_document"}
+    qa_prompt = rag8.rpc("prompts/get", {"name": "compliance_qa", "arguments": {"question": "氢氟酸接触限值"}})
+    assert "get_active_enterprise_context" in qa_prompt["result"]["messages"][0]["content"]["text"]
+    bad_prompt = rag8.rpc("prompts/get", {"name": "compliance_qa", "arguments": {}})
+    assert bad_prompt["error"]["code"] == -32602
 
     note = rag8.http.post("/mcp", json={"jsonrpc": "2.0", "method": "notifications/initialized"})
     assert note.status_code == 202

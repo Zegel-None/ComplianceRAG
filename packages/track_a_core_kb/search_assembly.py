@@ -116,24 +116,25 @@ def preload_assembly_context(
         return ctx
 
     cids = list(dict.fromkeys(str(r["clause_id"]) for r in records))
+    cids_json = json.dumps(cids, ensure_ascii=False)
     rec_by_cid = {str(r["clause_id"]): r for r in records}
-    ph = ",".join("?" for _ in cids)
 
     with kb.lock:
         # 1. Batch preload outgoing citations & resolve destination anchor_uris in bulk
         cit_rows = kb.conn.execute(
-            f"SELECT src_clause_id, dst_norm_code, dst_clause_path FROM citations WHERE src_clause_id IN ({ph})",
-            cids,
+            "SELECT src_clause_id, dst_norm_code, dst_clause_path FROM citations "
+            "WHERE src_clause_id IN (SELECT value FROM json_each(?))",
+            (cids_json,),
         ).fetchall()
         dst_codes = sorted({str(r["dst_norm_code"] or "") for r in cit_rows if r["dst_norm_code"]})
         target_uri_map: dict[tuple[str, str], str] = {}
         if dst_codes:
-            ph_dc = ",".join("?" for _ in dst_codes)
+            dst_json = json.dumps(dst_codes, ensure_ascii=False)
             t_rows = kb.conn.execute(
-                f"SELECT d.norm_std_code, c.clause_path, c.anchor_uri, c.validity_status "
-                f"FROM clauses c JOIN documents d ON c.doc_id = d.doc_id "
-                f"WHERE d.norm_std_code IN ({ph_dc}) ORDER BY c.validity_status ASC",
-                dst_codes,
+                "SELECT d.norm_std_code, c.clause_path, c.anchor_uri, c.validity_status "
+                "FROM clauses c JOIN documents d ON c.doc_id = d.doc_id "
+                "WHERE d.norm_std_code IN (SELECT value FROM json_each(?)) ORDER BY c.validity_status ASC",
+                (dst_json,),
             ).fetchall()
             for tr in t_rows:
                 key = (str(tr["norm_std_code"]), str(tr["clause_path"]))
@@ -160,9 +161,10 @@ def preload_assembly_context(
 
         # 2. Batch preload figure artifacts
         fig_rows = kb.conn.execute(
-            f"SELECT owner_clause_id, artifact_id, rel_path, page_no, locator_json, metadata_json "
-            f"FROM artifacts WHERE owner_clause_id IN ({ph}) AND artifact_kind IN ('figure', 'figure_crop')",
-            cids,
+            "SELECT owner_clause_id, artifact_id, rel_path, page_no, locator_json, metadata_json "
+            "FROM artifacts WHERE owner_clause_id IN (SELECT value FROM json_each(?)) "
+            "AND artifact_kind IN ('figure', 'figure_crop')",
+            (cids_json,),
         ).fetchall()
 
     for fr in fig_rows:

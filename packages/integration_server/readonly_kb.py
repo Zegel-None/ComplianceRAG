@@ -33,7 +33,9 @@ from packages.track_a_core_kb.lance_index import (
     LANCE_TABLE_NAME,
     LanceProbeIndex,
     UnifiedMultilingualEmbedder,
+    _scoped_lance_models_env,
     build_rag_chunks_schema,
+    resolve_lance_models_home,
 )
 from packages.track_a_core_kb.search import HybridKbSearchEngine
 from packages.track_a_core_kb.sqlite_kb import SqliteKbStore
@@ -92,26 +94,38 @@ class ReadOnlySqliteKbStore(SqliteKbStore):
 
 
 class ReadOnlyLanceProbeIndex(LanceProbeIndex):
-    """Opens the existing `rag_chunks` table only; always reads the latest committed version."""
+    """Opens the existing 1024-dim `rag_chunks` table only; always reads the latest committed version."""
 
     def __init__(self, lance_dir: pathlib.Path | str) -> None:
         self.lance_dir = pathlib.Path(lance_dir)
         if not self.lance_dir.exists():
             raise KbNotInitializedError(f"LanceDB dir not found: {self.lance_dir}")
+        self._lock = threading.RLock()
+        self._lance_models_dir = resolve_lance_models_home(self.lance_dir.parent)
         self.embedder = UnifiedMultilingualEmbedder()
         self.schema = build_rag_chunks_schema(self.embedder.embed_dim)
-        self.db = lancedb.connect(str(self.lance_dir), read_consistency_interval=datetime.timedelta(0))
-        self.table = self._ensure_table()
+        with _scoped_lance_models_env(self._lance_models_dir):
+            self.db = lancedb.connect(str(self.lance_dir), read_consistency_interval=datetime.timedelta(0))
+            self.table = self._ensure_table()
 
     def _ensure_table(self) -> Any:
         listed = self.db.list_tables()
         existing = set(listed.tables if hasattr(listed, "tables") else listed)
         if LANCE_TABLE_NAME not in existing:
             raise KbNotInitializedError(f"LanceDB table {LANCE_TABLE_NAME!r} not found in {self.lance_dir}")
-        return self.db.open_table(LANCE_TABLE_NAME)
+        tbl = self.db.open_table(LANCE_TABLE_NAME)
+        vec_field = tbl.schema.field("dense_vec")
+        if hasattr(vec_field.type, "list_size") and int(vec_field.type.list_size) != int(self.embedder.embed_dim):
+            raise KbNotInitializedError(
+                f"LanceDB table {LANCE_TABLE_NAME!r} vector dim {vec_field.type.list_size} != expected {self.embedder.embed_dim}"
+            )
+        return tbl
 
     def upsert_probes(self, *_: Any, **__: Any) -> NoReturn:
         raise PermissionError("MCP read-only KB view cannot write LanceDB probes")
+
+    def replace_clause_probes(self, *_: Any, **__: Any) -> NoReturn:
+        raise PermissionError("MCP read-only KB view cannot replace LanceDB probes")
 
     def delete_doc_probes(self, *_: Any, **__: Any) -> NoReturn:
         raise PermissionError("MCP read-only KB view cannot delete LanceDB probes")

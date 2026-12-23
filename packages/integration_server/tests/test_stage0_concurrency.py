@@ -15,7 +15,6 @@ import shutil
 from typing import Any
 
 import httpx
-import pymupdf as fitz
 import pytest
 from _support import Rag8Client, make_fake_workbench_dist, make_gb50016_pdf
 
@@ -23,6 +22,7 @@ from contracts.py.enums import AuditReviewMode, BackupExportScope, SubmissionKin
 from contracts.py.models import EphemeralStageRequest
 from packages.integration_server import IntegrationSettings, create_app
 from packages.integration_server.app import build_runtime, close_runtime
+from packages.track_a_core_kb.tests._pdf_helpers import write_multipage_vector_pdf
 from packages.track_b_audit_mcp.ledger import AuditHandoffService
 from packages.track_b_audit_mcp.sandbox_db import EphemeralSandboxStore
 from packages.track_b_audit_mcp.slicer import parse_draft_file
@@ -78,18 +78,12 @@ async def test_concurrent_background_ingest_10_mcp_requests_and_sandbox_sweep(
             batch_dir.mkdir(parents=True, exist_ok=True)
             for idx in range(1, 7):
                 pdf_p = batch_dir / f"GB501{idx:02d}_2024.pdf"
-                pdf_doc = fitz.open()
-                for pg_no in range(1, 6):
-                    pg = pdf_doc.new_page(width=595, height=842)
-                    pg.insert_text(
-                        (50, 70),
-                        f"GB 501{idx:02d}-2024 工业防火规范第{idx}部分\n"
-                        f"3.{pg_no}.1 第{idx}部分第{pg_no}节甲类区域排风与防火间距不应小于 {20 + idx + pg_no}m。",
-                        fontname="china-s",
-                        fontsize=11,
-                    )
-                pdf_doc.save(str(pdf_p))
-                pdf_doc.close()
+                pages = [
+                    f"GB 501{idx:02d}-2024 工业防火规范第{idx}部分\n"
+                    f"3.{pg_no}.1 第{idx}部分第{pg_no}节甲类区域排风与防火间距不应小于 {20 + idx + pg_no}m。"
+                    for pg_no in range(1, 6)
+                ]
+                write_multipage_vector_pdf(pdf_p, pages)
             for idx in range(1, 11):
                 (batch_dir / f"norm_{idx:02d}.md").write_text(
                     f"# GB 500{idx:02d}-2024 工业安全技术规范第{idx}分册\n"
