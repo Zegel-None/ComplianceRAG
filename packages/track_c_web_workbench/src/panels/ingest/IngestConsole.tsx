@@ -1,11 +1,9 @@
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { errorMessage } from "../../api/client";
-import type { BatchIngestRequest, DocRole, IngestJobStatus } from "../../api/types";
+import type { AuthorityTier, BatchIngestRequest, DocRole, GenreAdapterId, IngestJobStatus } from "../../api/types";
 import { useApi, useEnterprises } from "../../app/providers";
 import { Badge, Button, Card, inputCls, Notice } from "../../components/ui";
 
-type AdapterHint = NonNullable<BatchIngestRequest["adapter_hint"]>;
-type AuthorityTier = NonNullable<BatchIngestRequest["authority_tier"]>;
 type LanguageHint = NonNullable<BatchIngestRequest["language_hint"]>;
 
 const DOC_ROLES: Array<{ value: DocRole; label: string }> = [
@@ -13,24 +11,35 @@ const DOC_ROLES: Array<{ value: DocRole; label: string }> = [
   { value: "CORP_ACTIVE_RULE", label: "CORP_ACTIVE_RULE · 本公司现行制度（须选归属企业）" },
   { value: "HISTORICAL_ARCHIVE", label: "HISTORICAL_ARCHIVE · 历史存档方案/案例" },
 ];
-const ADAPTERS: AdapterHint[] = ["AUTO", "NAT_STANDARD", "STATUTE_LAW", "SDS_16SEC", "GENERIC_FALLBACK"];
+const ADAPTERS: GenreAdapterId[] = ["AUTO", "NAT_STANDARD", "STATUTE_LAW", "SDS_16SEC", "GENERIC_FALLBACK"];
 const TIERS: AuthorityTier[] = ["STATUTE_MANDATORY", "CORP_BINDING", "TECH_RECOMMENDED", "PRACTICE_REFERENCE"];
 const LANGS: LanguageHint[] = ["auto", "zh", "en"];
 
 export function parsePathList(text: string): string[] {
-  return [...new Set(text.split(/\r?\n/).map((s) => s.trim().replace(/^"|"$/g, "")).filter(Boolean))];
+  return [
+    ...new Set(
+      text
+        .split(/\r?\n/)
+        .map((s) => s.trim().replace(/^"|"$/g, ""))
+        .filter(Boolean),
+    ),
+  ];
 }
 
 function JobProgress({ job }: { job: IngestJobStatus }) {
   const done = job.auto_passed_files + job.low_conf_warn_files + job.failed_files;
   const pct = job.total_files > 0 ? Math.min(100, Math.round((done / job.total_files) * 100)) : 0;
   const tone = job.job_status === "FAILED" ? "error" : job.job_status === "COMPLETED" ? "success" : "info";
+  const hasTelemetry =
+    typeof job.peak_gpu_memory_mb === "number" || typeof job.total_elapsed_ms === "number";
   return (
     <div className="space-y-2" data-testid="job-progress">
       <div className="flex items-center gap-2 text-sm">
         <span className="font-mono">{job.job_id}</span>
         <Badge tone={tone}>{job.job_status}</Badge>
-        <span className="text-slate-500">{pct}%</span>
+        <span className="text-slate-500">
+          {done.toLocaleString()} / {job.total_files.toLocaleString()}（{pct}%）
+        </span>
       </div>
       <div
         className="h-2.5 w-full overflow-hidden rounded bg-slate-200"
@@ -48,9 +57,9 @@ function JobProgress({ job }: { job: IngestJobStatus }) {
         <Stat label="低置信度告警 LOW_CONFIDENCE_WARN" value={job.low_conf_warn_files} warn={job.low_conf_warn_files > 0} />
         <Stat label="解析失败 PARSE_FAILED" value={job.failed_files} warn={job.failed_files > 0} />
       </dl>
-      {job.peak_gpu_memory_mb || job.total_elapsed_ms ? (
-        <p className="text-xs text-slate-500">
-          峰值显存 {job.peak_gpu_memory_mb ?? 0} MB · 总耗时 {((job.total_elapsed_ms ?? 0) / 1000).toFixed(1)} s
+      {hasTelemetry ? (
+        <p className="text-xs text-slate-500" data-testid="job-telemetry">
+          峰值显存 {(job.peak_gpu_memory_mb ?? 0).toFixed(1)} MB · 总耗时 {((job.total_elapsed_ms ?? 0) / 1000).toFixed(1)} s
         </p>
       ) : null}
     </div>
@@ -66,21 +75,32 @@ function Stat({ label, value, warn = false }: { label: string; value: number; wa
   );
 }
 
-export function IngestConsole({ pollMs = 1500 }: { pollMs?: number }) {
+export function IngestConsole({
+  pollMs = 1500,
+  onJobFinished,
+}: {
+  pollMs?: number;
+  onJobFinished?: (job: IngestJobStatus) => void;
+}) {
   const api = useApi();
   const { enterprises, active } = useEnterprises();
   const [pathsText, setPathsText] = useState("");
   const [docRole, setDocRole] = useState<DocRole>("EXTERNAL_NORM");
-  const [adapter, setAdapter] = useState<AdapterHint>("AUTO");
+  const [adapter, setAdapter] = useState<GenreAdapterId>("AUTO");
   const [tier, setTier] = useState<AuthorityTier>("TECH_RECOMMENDED");
   const [enterpriseId, setEnterpriseId] = useState("");
   const [region, setRegion] = useState("CN");
   const [lang, setLang] = useState<LanguageHint>("auto");
   const [job, setJob] = useState<IngestJobStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [pickerHint, setPickerHint] = useState<string | null>(null);
+  const [picking, setPicking] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [lookupId, setLookupId] = useState("");
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const aliveRef = useRef(true);
+  const onFinishedRef = useRef(onJobFinished);
+  onFinishedRef.current = onJobFinished;
 
   const stopPolling = useCallback(() => {
     if (timer.current) clearTimeout(timer.current);
@@ -88,22 +108,34 @@ export function IngestConsole({ pollMs = 1500 }: { pollMs?: number }) {
   }, []);
 
   const track = useCallback(
-    (status: IngestJobStatus) => {
+    (status: IngestJobStatus, notifyOnFinish: boolean) => {
+      if (!aliveRef.current) return;
       setJob(status);
       stopPolling();
-      if (status.job_status !== "RUNNING") return;
+      if (status.job_status !== "RUNNING") {
+        if (notifyOnFinish) onFinishedRef.current?.(status);
+        return;
+      }
       timer.current = setTimeout(async () => {
         try {
-          track(await api.getIngestJob(status.job_id));
+          const next = await api.getIngestJob(status.job_id);
+          if (!aliveRef.current) return;
+          track(next, notifyOnFinish);
         } catch (e) {
-          setError(`进度轮询失败：${errorMessage(e)}`);
+          if (aliveRef.current) setError(`进度轮询失败：${errorMessage(e)}`);
         }
       }, pollMs);
     },
     [api, pollMs, stopPolling],
   );
 
-  useEffect(() => stopPolling, [stopPolling]);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      stopPolling();
+    };
+  }, [stopPolling]);
 
   const onRoleChange = (role: DocRole) => {
     setDocRole(role);
@@ -114,6 +146,30 @@ export function IngestConsole({ pollMs = 1500 }: { pollMs?: number }) {
   };
 
   const corpMissingEnterprise = docRole === "CORP_ACTIVE_RULE" && !enterpriseId;
+
+  const pickPaths = async (mode: "folder" | "files") => {
+    setPicking(true);
+    setError(null);
+    try {
+      const res = await api.pickHostPaths({ mode });
+      if (!aliveRef.current) return;
+      if (res.supported) {
+        setPickerHint(null);
+        const picked = res.paths ?? [];
+        if (picked.length > 0) {
+          setPathsText((prev) => [...new Set([...parsePathList(prev), ...picked])].join("\n"));
+        }
+      } else {
+        setPickerHint(
+          `当前运行环境暂不支持本机弹窗选择路径${res.reason ? `（${res.reason}）` : ""}，请直接在下方多行粘贴绝对路径。`,
+        );
+      }
+    } catch (e) {
+      if (aliveRef.current) setError(`调用本机路径选择器失败：${errorMessage(e)}`);
+    } finally {
+      if (aliveRef.current) setPicking(false);
+    }
+  };
 
   const onSubmit = async (ev: FormEvent) => {
     ev.preventDefault();
@@ -138,7 +194,7 @@ export function IngestConsole({ pollMs = 1500 }: { pollMs?: number }) {
     };
     setSubmitting(true);
     try {
-      track(await api.startBatchIngest(req));
+      track(await api.startBatchIngest(req), true);
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -150,7 +206,8 @@ export function IngestConsole({ pollMs = 1500 }: { pollMs?: number }) {
     if (!lookupId.trim()) return;
     setError(null);
     try {
-      track(await api.getIngestJob(lookupId.trim()));
+      const status = await api.getIngestJob(lookupId.trim());
+      track(status, status.job_status === "RUNNING");
     } catch (e) {
       setError(`查询任务失败：${errorMessage(e)}`);
     }
@@ -159,15 +216,31 @@ export function IngestConsole({ pollMs = 1500 }: { pollMs?: number }) {
   return (
     <Card title="文件夹 / 多文件批量入库">
       <form className="grid gap-3 md:grid-cols-2" onSubmit={onSubmit} aria-label="批量入库表单">
-        <label className="flex flex-col gap-1 text-sm md:col-span-2">
-          本地文件夹或文件绝对路径（每行一个，支持万级目录）
+        <div className="flex flex-col gap-1.5 text-sm md:col-span-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label htmlFor="ingest-paths-input">本地文件夹或文件绝对路径（每行一个，支持万级目录）</label>
+            <div className="flex items-center gap-2">
+              <Button disabled={picking} onClick={() => void pickPaths("folder")}>
+                浏览文件夹
+              </Button>
+              <Button disabled={picking} onClick={() => void pickPaths("files")}>
+                选择文件
+              </Button>
+            </div>
+          </div>
           <textarea
+            id="ingest-paths-input"
             className={`${inputCls} h-24 font-mono`}
             value={pathsText}
             onChange={(e) => setPathsText(e.target.value)}
             placeholder={"D:\\标准库\\GB\nD:\\企业制度\\A公司\\动火安全管理规定.pdf"}
           />
-        </label>
+          {pickerHint ? (
+            <div data-testid="picker-unsupported">
+              <Notice tone="info">{pickerHint}</Notice>
+            </div>
+          ) : null}
+        </div>
         <label className="flex flex-col gap-1 text-sm">
           文档角色 doc_role
           <select className={inputCls} value={docRole} onChange={(e) => onRoleChange(e.target.value as DocRole)}>
@@ -196,7 +269,7 @@ export function IngestConsole({ pollMs = 1500 }: { pollMs?: number }) {
         </label>
         <label className="flex flex-col gap-1 text-sm">
           体裁适配器 adapter_hint
-          <select className={inputCls} value={adapter} onChange={(e) => setAdapter(e.target.value as AdapterHint)}>
+          <select className={inputCls} value={adapter} onChange={(e) => setAdapter(e.target.value as GenreAdapterId)}>
             {ADAPTERS.map((a) => (
               <option key={a} value={a}>
                 {a}

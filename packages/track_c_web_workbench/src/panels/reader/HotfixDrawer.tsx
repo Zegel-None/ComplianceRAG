@@ -1,28 +1,91 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import { errorMessage } from "../../api/client";
 import type { EvidenceClauseHit, HotfixRequest, HotfixResult } from "../../api/types";
 import { useApi } from "../../app/providers";
 import { Button, inputCls, Notice } from "../../components/ui";
-import { type Bbox, parseBbox } from "../../lib/deeplink";
+import type { Bbox } from "../../lib/deeplink";
 
 type OpType = NonNullable<HotfixRequest["op_type"]>;
+type BboxTupleStrings = [string, string, string, string];
 
 export interface HotfixDrawerProps {
   clause: EvidenceClauseHit;
   defaultBbox?: Bbox;
+  pickedBbox?: Bbox | null;
+  canvasSelectActive: boolean;
+  onCanvasSelectActiveChange: (active: boolean) => void;
+  onCropBboxChange?: (bbox: Bbox | null) => void;
   onClose: () => void;
   onApplied: (result: HotfixResult) => void | Promise<void>;
 }
 
+function bboxToStrings(bbox?: Bbox | null): BboxTupleStrings {
+  if (!bbox) return ["", "", "", ""];
+  return [String(bbox[0]), String(bbox[1]), String(bbox[2]), String(bbox[3])];
+}
+
+function parseCoords(coords: BboxTupleStrings): Bbox | null {
+  if (coords.some((s) => s.trim() === "")) return null;
+  const nums = coords.map(Number);
+  if (!nums.every((n) => Number.isFinite(n))) return null;
+  const [x0, y0, x1, y1] = nums as Bbox;
+  if (x0 < 0 || y0 < 0 || x1 > 1 || y1 > 1 || x1 <= x0 || y1 <= y0) return null;
+  return [x0, y0, x1, y1];
+}
+
 /** Side drawer for in-place dual-mode hotfix (TEXT_FIX / IMAGE_TO_TEXT) via POST /api/v1/reader/hotfix. */
-export function HotfixDrawer({ clause, defaultBbox, onClose, onApplied }: HotfixDrawerProps) {
+export function HotfixDrawer({
+  clause,
+  defaultBbox,
+  pickedBbox,
+  canvasSelectActive,
+  onCanvasSelectActiveChange,
+  onCropBboxChange,
+  onClose,
+  onApplied,
+}: HotfixDrawerProps) {
   const api = useApi();
   const [mode, setMode] = useState<OpType>("TEXT_FIX");
   const [text, setText] = useState(clause.body_text);
-  const [bboxText, setBboxText] = useState(defaultBbox ? defaultBbox.join(", ") : "");
+  const [coords, setCoords] = useState<BboxTupleStrings>(() => bboxToStrings(defaultBbox));
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!pickedBbox) return;
+    setCoords(bboxToStrings(pickedBbox));
+  }, [pickedBbox]);
+
+  const switchMode = (next: OpType) => {
+    setMode(next);
+    if (next === "IMAGE_TO_TEXT") {
+      onCanvasSelectActiveChange(true);
+      const parsed = parseCoords(coords);
+      if (parsed) onCropBboxChange?.(parsed);
+    } else {
+      onCanvasSelectActiveChange(false);
+    }
+  };
+
+  const toggleCanvasPicker = () => {
+    if (mode !== "IMAGE_TO_TEXT") {
+      setMode("IMAGE_TO_TEXT");
+      onCanvasSelectActiveChange(true);
+      const parsed = parseCoords(coords);
+      if (parsed) onCropBboxChange?.(parsed);
+      return;
+    }
+    onCanvasSelectActiveChange(!canvasSelectActive);
+  };
+
+  const updateCoord = (idx: 0 | 1 | 2 | 3, value: string) => {
+    const next: BboxTupleStrings = [...coords];
+    next[idx] = value;
+    setCoords(next);
+    const parsed = parseCoords(next);
+    onCropBboxChange?.(parsed);
+  };
 
   const submit = async (ev: FormEvent) => {
     ev.preventDefault();
@@ -33,9 +96,9 @@ export function HotfixDrawer({ clause, defaultBbox, onClose, onApplied }: Hotfix
     }
     let crop: number[] = [];
     if (mode === "IMAGE_TO_TEXT") {
-      const b = parseBbox(bboxText);
+      const b = parseCoords(coords);
       if (!b) {
-        setError("IMAGE_TO_TEXT 需要有效的框选区域 crop_bbox（4 个数：x0, y0, x1, y1）。");
+        setError("IMAGE_TO_TEXT 需要有效的框选区域 crop_bbox（4 个归一化数 0~1，满足 x0 < x1 且 y0 < y1）。");
         return;
       }
       crop = b;
@@ -74,19 +137,51 @@ export function HotfixDrawer({ clause, defaultBbox, onClose, onApplied }: Hotfix
         <fieldset className="flex gap-4 text-sm">
           <legend className="mb-1 text-xs text-slate-500">热修模式 op_type</legend>
           <label className="flex items-center gap-1">
-            <input type="radio" name="op_type" checked={mode === "TEXT_FIX"} onChange={() => setMode("TEXT_FIX")} />
+            <input type="radio" name="op_type" checked={mode === "TEXT_FIX"} onChange={() => switchMode("TEXT_FIX")} />
             TEXT_FIX 改错字
           </label>
           <label className="flex items-center gap-1">
-            <input type="radio" name="op_type" checked={mode === "IMAGE_TO_TEXT"} onChange={() => setMode("IMAGE_TO_TEXT")} />
+            <input
+              type="radio"
+              name="op_type"
+              checked={mode === "IMAGE_TO_TEXT"}
+              onChange={() => switchMode("IMAGE_TO_TEXT")}
+            />
             IMAGE_TO_TEXT 误切图补录
           </label>
         </fieldset>
+        <div>
+          <Button
+            variant={canvasSelectActive ? "primary" : "secondary"}
+            aria-pressed={canvasSelectActive}
+            onClick={toggleCanvasPicker}
+          >
+            {canvasSelectActive ? "退出画布框选（拖拽中）" : "在 PDF 画布框选区域"}
+          </Button>
+        </div>
         {mode === "IMAGE_TO_TEXT" ? (
-          <label className="flex flex-col gap-1 text-sm">
-            框选区域 crop_bbox（归一化 x0, y0, x1, y1）
-            <input className={`${inputCls} font-mono`} value={bboxText} onChange={(e) => setBboxText(e.target.value)} />
-          </label>
+          <fieldset className="space-y-1.5 rounded border border-slate-200 bg-slate-50/70 p-2.5 text-sm">
+            <legend className="px-1 text-xs font-medium text-slate-600">
+              框选区域 crop_bbox（TOPLEFT 归一化 0~1，支持画布拖拽或微调）
+            </legend>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {(["x0", "y0", "x1", "y1"] as const).map((axis, idx) => (
+                <label key={axis} className="flex flex-col gap-0.5 text-xs text-slate-600">
+                  {axis}
+                  <input
+                    type="number"
+                    step="0.0001"
+                    min={0}
+                    max={1}
+                    aria-label={`crop_bbox ${axis}`}
+                    className={`${inputCls} font-mono`}
+                    value={coords[idx as 0 | 1 | 2 | 3]}
+                    onChange={(e) => updateCoord(idx as 0 | 1 | 2 | 3, e.target.value)}
+                  />
+                </label>
+              ))}
+            </div>
+          </fieldset>
         ) : null}
         <label className="flex flex-col gap-1 text-sm">
           修正后的条款正文 patched_text

@@ -1,8 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { ApiError } from "../../api/client";
-import { computeBookmarkAlerts } from "../../lib/noteAlerts";
 import { createFakeServer, SAMPLE_URI } from "../../test/fakeServer";
 import { renderWithServer } from "../../test/render";
 import { EnterprisePanel } from "./EnterprisePanel";
@@ -34,7 +32,7 @@ describe("EnterpriseSwitcher (panel 3)", () => {
   });
 });
 
-describe("NotesBoard dual-layer bookmark notes", () => {
+describe("NotesBoard dual-layer bookmark notes (zero N+1 change alert)", () => {
   it("saves enterprise-private notes bound to the active enterprise and personal notes unbound", async () => {
     const user = userEvent.setup();
     const { server } = renderWithServer(<EnterprisePanel />);
@@ -42,7 +40,10 @@ describe("NotesBoard dual-layer bookmark notes", () => {
     await waitFor(() => expect(screen.getByText(/书签笔记与待办 · 某半导体/)).toBeInTheDocument());
     await user.type(within(form).getByRole("textbox", { name: "笔记内容" }), "动火前必须连续气体检测");
     await user.selectOptions(within(form).getByRole("combobox", { name: "待办状态" }), "OPEN_TODO");
-    await user.type(within(form).getByRole("textbox", { name: /夹入条款书签/ }), SAMPLE_URI.replace(/[{[]/g, (m) => `${m}${m}`));
+    await user.type(
+      within(form).getByRole("textbox", { name: /夹入条款书签/ }),
+      SAMPLE_URI.replace(/[{[]/g, (m) => `${m}${m}`),
+    );
     await user.click(within(form).getByRole("button", { name: "新建笔记" }));
     await screen.findByText("动火前必须连续气体检测");
     const put1 = server.calls.filter((c) => c.method === "PUT" && c.path === "/api/v1/notes")[0];
@@ -75,7 +76,7 @@ describe("NotesBoard dual-layer bookmark notes", () => {
     expect(server.calls.some((c) => c.method === "PUT" && c.path === "/api/v1/notes")).toBe(false);
   });
 
-  it("lights the change lamp when a bookmarked source doc is removed (BM-07)", async () => {
+  it("renders server-side change alert lamp with ZERO /reader/clause N+1 requests and acknowledges via ack_change_alert", async () => {
     const server = createFakeServer();
     server.state.notes["note-1"] = {
       note_id: "note-1",
@@ -84,43 +85,29 @@ describe("NotesBoard dual-layer bookmark notes", () => {
       note_content: "笔记正文必须完好保留",
       todo_status: "NONE",
       bookmarked_uris: [SAMPLE_URI],
+      has_doc_change_alert: false,
+      change_alert_hint: "",
     };
     await server.fetch("/api/v1/docs/doc_gb50016_2014", { method: "DELETE" });
+
+    const user = userEvent.setup();
     renderWithServer(<EnterprisePanel />, { server });
     expect(await screen.findByTestId("lamp-note-1")).toBeInTheDocument();
     expect(screen.getByText("笔记正文必须完好保留")).toBeInTheDocument();
     expect(screen.getByTestId("change-alert-summary")).toHaveTextContent("1 条笔记");
-    expect(screen.getByText("该源文档已由用户移除。")).toBeInTheDocument();
-  });
-});
+    expect(screen.getByTestId("alert-hint-note-1")).toHaveTextContent("已由用户移除");
 
-describe("computeBookmarkAlerts", () => {
-  it("classifies removed / superseded / missing / ok bookmarks", async () => {
-    const res = await computeBookmarkAlerts(["omega://a", "omega://b", "cl-c", "cl-d", "cl-d", " "], async (k) => {
-      if (k.anchor_uri === "omega://a") return { status: "SOURCE_REMOVED_BY_USER", friendly_message: "gone" };
-      if (k.anchor_uri === "omega://b") {
-        return {
-          status: "OK",
-          clause: {
-            citation_index: 1,
-            clause_id: "b",
-            anchor_uri: "omega://b",
-            doc_id: "d",
-            doc_title: "t",
-            body_text: "x",
-            reader_deeplink_url: "u",
-            validity_status: "SUPERSEDED",
-          },
-        };
-      }
-      if (k.clause_id === "cl-c") throw new ApiError(404, "clause not found");
-      return { status: "OK", clause: null };
+    // Zero N+1 calls to /api/v1/reader/clause!
+    expect(server.calls.some((c) => c.path === "/api/v1/reader/clause")).toBe(false);
+
+    // Acknowledge and clear the yellow lamp
+    await user.click(screen.getByRole("button", { name: "已复核·消除黄灯 note-1" }));
+    await waitFor(() => expect(screen.queryByTestId("lamp-note-1")).not.toBeInTheDocument());
+    expect(screen.queryByTestId("change-alert-summary")).not.toBeInTheDocument();
+    const ackCall = server.calls.find((c) => c.method === "PUT" && c.path === "/api/v1/notes");
+    expect(ackCall?.body).toMatchObject({
+      note_id: "note-1",
+      ack_change_alert: true,
     });
-    expect(res.map((r) => [r.uri, r.kind])).toEqual([
-      ["omega://a", "SOURCE_REMOVED"],
-      ["omega://b", "SUPERSEDED"],
-      ["cl-c", "NOT_FOUND"],
-      ["cl-d", "OK"],
-    ]);
   });
 });
