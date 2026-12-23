@@ -1,0 +1,12 @@
+@import "tailwindcss";
+
+html,
+body {
+  font-family:
+    system-ui,
+    -apple-system,
+    "Segoe UI",
+    "Microsoft YaHei",
+    "PingFang SC",
+    sans-serif;
+}
