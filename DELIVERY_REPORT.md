@@ -80,7 +80,7 @@
 | **入库与文档管理** | `POST /ingest/batch`、`GET /ingest/jobs/{job_id}`、`GET /docs`、`PATCH /docs/{doc_id}`、`DELETE /docs/{doc_id}` | 异步后台单线程排队入库（支持 `replace_doc_id` 单文件换版自动置 `SUPERSEDED` 与黄灯预警）、实时进度轮询、文档启停开关、软删除墓碑保护 |
 | **OCR 1:1 抽检台** | `GET /ocr-review/queue`、`GET /ocr-review/{alert_id}/reconstruct`、`GET /ocr-review/{alert_id}/crop.png`、`POST /ocr-review/{alert_id}/resolve` | 低置信度/误切告警队列、原页切图 PNG 流式读取、强类型 `overlays` 坐标回拼预览、人工核销/忽略闭环 |
 | **深链阅读器与热修** | `GET /reader/clause`、`GET /reader/raw-pdf/{doc_id}`、`GET /reader/artifacts/{artifact_id}`、`POST /reader/hotfix`、`PATCH /clauses/{clause_id}/mute` | `anchor_uri/clause_id` 深链定位（已删源文档友好返回 `SOURCE_REMOVED_BY_USER`）、支持 HTTP `Range 206` 的托管原件 PDF 流、附图 PNG / Office HTML 预览流、`TEXT_FIX` 与 `IMAGE_TO_TEXT` 原地热修（保留子探针并单卡增量重算 1024 维向量）、单条款噪音屏蔽 |
-| **多企业与黄灯笔记** | `GET /enterprises`、`PUT /enterprises`、`POST /enterprises/{enterprise_id}/activate`、`GET /notes`、`PUT /notes`、`DELETE /notes/{note_id}` | 极简企业档案切换（激活态驱动 `GB/T 2260` 属地向上级联）、`PERSONAL_GENERAL` 与 `ENTERPRISE_PRIVATE` 双层隔离书签笔记、零 N+1 文档变更黄灯提示与 `ack_change_alert` 一键消灯 |
+| **多企业与黄灯笔记** | `GET /enterprises`、`PUT /enterprises`、`POST /enterprises/{enterprise_id}/activate`、`GET /notes`、`PUT /notes` | 极简企业档案切换（激活态驱动 `GB/T 2260` 属地向上级联）、`PERSONAL_GENERAL` 与 `ENTERPRISE_PRIVATE` 双层隔离书签笔记、零 N+1 文档变更黄灯提示与 `ack_change_alert` 一键消灯 |
 | **备份还原、沙盒与宿主** | `POST /backup/export`、`POST /backup/restore`、`GET /sandbox/status`、`POST /sandbox/purge`、`POST /host/pick-paths` | 分包导出（`PERSONAL_GENERAL_ONLY` 严格剥离全部企业私有资产）与 ZIP 导入热修重放、临时审稿沙盒实时倒计时状态与一键 `DELETE + wal_checkpoint(TRUNCATE) + VACUUM` 物理清零、桌面宿主原生文件选择器安全降级 |
 
 ### 5.2 通用 Agent MCP 接口（`POST /mcp` Streamable HTTP & `mcp-stdio`）
