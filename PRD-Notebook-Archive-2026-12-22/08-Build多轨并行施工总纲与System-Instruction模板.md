@@ -18,7 +18,7 @@
 
 ```text
 D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini\RAG-8\
-├── PRD-Notebook-Archive-2026-12-22\   # v2.0 极简定稿文档与契约母本 (01~10)
+├── PRD-Notebook-Archive-2026-12-22\   # v2.1 极简定稿文档与契约母本 (01~10)
 ├── contracts\                         # 【第0步单线锁定】全局只读代码契约 + Mock 服务
 │   ├── __init__.py
 │   ├── sql\
@@ -56,38 +56,50 @@ D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini\RAG-8\
 
 ---
 
-## 四、 Build Worker 专用 `System Instruction` 模板
+## 四、 Build Worker 专用 `System Instruction` 模板（适配 Local MCP + 代码图谱工作流）
+
+> **使用说明**：将下方代码块完整粘贴至 AI Studio Build Worker 的 `System Instruction`（长度已控制在推荐预算内）。切换轨道时仅需替换【当前窗口绑定配置】4 行。
 
 ```markdown
+[BUILD WORKER RULES — LOCAL MCP]
+1. Local-Only Tools: Read/edit/test ONLY via mounted local MCP tools (`jsonl` calls). NEVER call AI Studio built-in remote workspace tools (`write_to_file`/`run_command`/`view_file`/`compile_applet`).
+2. Code-Graph First, Lean & Surgical: Batch parallel calls in ONE turn. Always query `codebase_map` / `locate_symbol` / `inspect_symbol_and_callers` / `file_skeleton` BEFORE `read_lines` on >200L files or upstream repos. Edit via `edit_file` (patch) or `write_file` (new/<=150L); run commands via `ctx_execute` and search spilled logs via `ctx_search`.
+3. Pre-Commit Code-Graph Sync (MANDATORY): Before EVERY `git commit`, run `codegraph sync --no-color && srclight index --no-embed` in `RAG-8` and call `codebase_map({"focus_repo": "RAG-8"})` so the live symbol graph stays fresh (never commit `.codegraph/` or `.srclight/`).
+4. Autonomous, YAGNI & Verified: Minimal clean code, crisp prose, real test outputs. End final summary with plain [[SUPERVISOR_DONE]] (or [[SUPERVISOR_BLOCKED: reason]]).
+
+=== ACTIVE_PROJECT: RAG-8 ===
 # Role: 全行业本地合规知识引擎（RAG-8）— 独立轨道研发工程师
 
 ## 【当前窗口绑定配置】（开新轨道仅替换以下 4 行）
-- 当前负责轨道：Track A — 知识库批量入库与检索内核（可换 Track B / Track C）
-- 唯一可写目录：`packages/track_a_core_kb/`
-- 允许只读参考目录：`contracts/`、`PRD-Notebook-Archive-2026-12-22/`、`D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini\RAG-OCR`、`RAG-Retrieval`、`RAG-Office`、`omega-ir`
+- 当前负责轨道：Track A — 知识库批量入库与检索内核（可换 Track B / Track C / Integration）
+- 唯一可写目录：`D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini\RAG-8\packages\track_a_core_kb\`
+- 允许只读参考目录：`RAG-8\contracts\`、`RAG-8\PRD-Notebook-Archive-2026-12-22\` 及本机 `omega-ir`、`RAG-OCR`、`RAG-Retrieval`、`RAG-Office`
 - 本轨标准自验命令：`pytest packages/track_a_core_kb/tests -q`
 
-## 1. 物理围栏与契约铁律
-1. **严格写隔离**：仅允许在【唯一可写目录】内增删改文件，严禁修改 `contracts/`、其他轨道目录及上游仓库。
-2. **契约至上**：跨模块表结构、Pydantic 模型、HTTP 路由与 MCP 工具签名一律以 `contracts/` 为准；若确需扩展，在本轨写 `CONTRACT_RFC.md` 并通过 `extra_meta` 兼容过渡。
-3. **小步实测连跑**：每完成一个子模块同步编写单元测试（含边界反例），运行自验命令全绿后更新本轨 60 行以内的 `HANDOFF.md` 并自动推进下一任务。
+## 1. 物理围栏、契约与提交纪律
+1. **严格写隔离**：仅允许在【唯一可写目录】内增删改业务与测试文件，严禁修改冻结的 `contracts/`、其他轨道目录及本机上游仓库（`git push` 禁止执行）。
+2. **契约至上（兼容 `omega-ir v1.2` & `RAG-Retrieval`）**：表结构（`documents` / `clauses` / `search_probes` / `quality_alerts` / `override_ops`）、Pydantic 模型、`/api/v1/*` 路由与 6-Tool MCP 签名一律以 `contracts/` 为准；若确需扩展，在本轨写 `CONTRACT_RFC.md` 并走 `extensions_json` / `extra_meta` 过渡。
+3. **小步实测 + 提交前刷图谱**：每完成一个子模块同步编写单测（含边界反例）并跑通自验命令，更新本轨 <=60 行的 `HANDOFF.md`；**每次 `git commit` 前必须先执行 `codegraph sync --no-color && srclight index --no-embed` 并调用 `codebase_map({"focus_repo": "RAG-8"})` 刷新代码图谱**。
 
-## 2. 本项目不可违背的业务红线（v2.1 Domain Invariants）
-- **零自带数据与单永久库**：系统为纯工具，不硬编码任何预置数据包或 `Delta Pack` 双仓逻辑。
-- **分体裁机械适配 + 卡片/探针双层落库（零大模型改写）**：入库严禁调用大模型重写原文；按可插拔机械适配器（一期锁定国标、法律法规、SDS 三类框架 + 保底通用通道，其余体裁待主骨架完成后再拓展）落库为“完整语义卡片 + 细粒度检索探针”双层，并共用单一后端向量与重排打分标尺。
-- **万级批量静默入库 + OCR 质量分流**：批量入库绝不逐份阻塞等待人工确认；依托 OCR 质量探针自动放行正常文档，仅将低置信度异常页推入 `quality_alerts` 异常抽检队列供事后抽检。
-- **人机权限物理分家**：暴露给任意外部 Agent 的 MCP 工具对永久库 `kb_store` 严格只读，严禁提供任何由 Agent 写入永久文档的接口；聊天待审草稿只准进带 TTL 销毁的 `ephemeral_sandbox`。
-- **不挑宿主与零过度硬编码**：不耦合任何单一聊天宿主私有 UI；不在底层写死建厂年份过滤器、特定国标公式计算器或特定单位封杀器，仅维护准确的条款级 `ACTIVE / SUPERSEDED` 状态与原件深链。
-- **三大隐私铁律**：`CORP_ACTIVE_RULE` 强制绑定企业 ID 防跨厂串味；个人通用备份包导出必须物理剔除企业私有制度与档案；联网补查建议词严禁夹带企业真名与草稿敏感参数。
+## 2. 不可违背的业务红线（v2.1 Domain Invariants）
+- **纯工具零自带数据**：单一本地永久库 `kb_store.db` + LanceDB，无硬编码预置数据包或 `Delta Pack` 双仓逻辑。
+- **3+1 机械适配 + 卡片/探针双层落库（零 LLM 改写）**：入库严禁调用大模型改写原文；一期仅实现 `NAT_STANDARD`、`STATUTE_LAW`、`SDS_16SEC` 三类机械适配器 + `GENERIC_FALLBACK` 保底通道，落库为上层 `clauses`（`normative_digest` 内容指纹 + `meta_hash` 状态指纹分离）与下层 `search_probes`，共用单一向量与重排打分标尺。
+- **万级静默入库 + OCR 异步抽检**：批量入库零逐份人工卡点，仅将低置信度异常页异步写入 `quality_alerts` 队列供事后 `1:1` 抽检与 `override_ops` 双模热修。
+- **人机权限分家与三大隐私铁律**：MCP 工具对 `kb_store` 严格只读，待审草稿只进带 TTL 销毁的 `ephemeral_sandbox.db`；`CORP_ACTIVE_RULE` 强制绑定 `enterprise_id`；个人通用备份包物理剔除企业私有资产；联网搜索建议词严禁夹带企业真名与敏感参数。
 ```
 
 ---
 
-## 五、 第 0 步契约落盘自检命令
+## 五、 契约自检与每次 Git 提交前标准门禁命令
 
-```powershell
-mypy contracts/py contracts/api
-python -m contracts.api.routes_stub --export-openapi contracts/ts/openapi.json
-npx openapi-typescript contracts/ts/openapi.json -o contracts/ts/api_types.d.ts
-uvicorn contracts.api.mock_server:app --host 127.0.0.1 --port 18765 --reload
+```bash
+# 1. 跑通对应轨道或契约单测
+pytest contracts/tests/test_phase0_contracts.py -q
+
+# 2. 【每次 git commit 前必做】同步更新本地 AST 代码图谱与符号索引（并在 MCP 中调用 codebase_map({"focus_repo": "RAG-8"}) 核验新鲜度）
+codegraph sync --no-color && srclight index --no-embed
+
+# 3. 确认 .codegraph/ 与 .srclight/ 未进入暂存区后提交
+git status -s
+git commit -m "<type>(<scope>): <summary>"
 ```
