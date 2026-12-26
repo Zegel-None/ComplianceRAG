@@ -8,18 +8,10 @@ import { Badge, Button, Card, inputCls, Notice } from "../../components/ui";
 import { bboxToOverlay } from "../../lib/bbox";
 import { blobToManagedUrl, extractArtifactIdFromUrl } from "../../lib/blobUrl";
 import { buildReaderSearch, parseBbox } from "../../lib/deeplink";
-
-// `reason` is an open string in the contract; known codes get friendly labels, others render raw.
-const REASON_LABEL: Record<string, string> = {
-  SUSPECTED_TEXT_MISCUT_AS_IMAGE: "疑似文字框漏识误切为图片",
-};
+import { OCR_REASON_LABEL, OcrDiagnosticBar, ocrStatusTone } from "./OcrDiagnosticBar";
 
 export function sortBySeverity(items: OcrAnomalyItem[]): OcrAnomalyItem[] {
   return [...items].sort((a, b) => (b.severity_score ?? 0) - (a.severity_score ?? 0));
-}
-
-function statusTone(s: OcrAnomalyItem["review_status"]) {
-  return s === "FIXED" ? "success" : s === "IGNORED" ? "neutral" : "warn";
 }
 
 interface RenderOverlayBox {
@@ -33,15 +25,15 @@ interface RenderOverlayBox {
 
 function confidenceStyle(confidence: number | null, isAlert: boolean): string {
   if (isAlert || (confidence !== null && confidence < 0.6)) {
-    return "border-rose-500 bg-rose-50/85 text-rose-950";
+    return "border-[#B3261E] bg-[#FCE8E6]/90 text-[#B3261E]";
   }
   if (confidence !== null && confidence < 0.85) {
-    return "border-amber-500 bg-amber-50/85 text-amber-950";
+    return "border-[#F9AB00] bg-[#FEF7E0]/90 text-[#B06000]";
   }
   if (confidence !== null) {
-    return "border-emerald-500 bg-emerald-50/85 text-emerald-950";
+    return "border-[#137333] bg-[#E6F4EA]/90 text-[#137333]";
   }
-  return "border-slate-400 bg-white/85 text-slate-800";
+  return "border-[#C4C7C5] bg-white/90 text-[#1F1F1F]";
 }
 
 function toOverlayBoxes(preview: ReconstructPreview): RenderOverlayBox[] {
@@ -236,34 +228,29 @@ function AnomalyCompare({ alertId, onResolved }: { alertId: string; onResolved: 
 
   return (
     <div className="space-y-3" data-testid="anomaly-compare">
-      <div className="flex flex-wrap items-center gap-2 text-sm">
-        <span className="font-semibold">{item.doc_title || item.doc_id}</span>
-        <Badge tone="warn">{REASON_LABEL[item.reason] ?? item.reason}</Badge>
-        <span>第 {item.page_no ?? 1} 页</span>
-        <span>置信度 {(item.confidence_score ?? 0).toFixed(2)}</span>
-        <Badge tone={statusTone(item.review_status)}>{item.review_status ?? "PENDING"}</Badge>
-      </div>
-      {item.diagnostic_detail ? <p className="text-sm text-slate-600">{item.diagnostic_detail}</p> : null}
+      <OcrDiagnosticBar item={item} />
       {cropSrc ? (
-        <figure className="rounded border border-amber-200 bg-amber-50/40 p-2" data-testid="ocr-crop-preview">
-          <figcaption className="mb-1 text-xs font-semibold text-amber-900">未去章原图高清切片（crop.png）</figcaption>
+        <figure className="rounded-md border border-[#F9AB00] bg-[#FEF7E0]/50 p-2.5" data-testid="ocr-crop-preview">
+          <figcaption className="mb-1 text-[11.5px] font-semibold text-[#B06000]">
+            未去章原图高清切片（crop.png）
+          </figcaption>
           <img
             src={cropSrc}
             alt="未去章原图高清切片"
-            className="max-h-56 max-w-full rounded border border-slate-200 bg-white object-contain"
+            className="max-h-52 max-w-full rounded border border-[#E1E3E1] bg-white object-contain"
             onError={() => setCropSrc(null)}
           />
         </figure>
       ) : null}
       <div className="grid gap-3 md:grid-cols-2">
-        <div className="min-w-0 overflow-auto rounded border border-slate-200 p-2">
-          <h3 className="mb-1 text-xs font-semibold text-slate-600">左：原始 PDF 页</h3>
+        <div className="min-w-0 overflow-auto rounded-md border border-[#E1E3E1] bg-[#EDF2FA] p-2.5">
+          <h3 className="mb-1.5 text-[12px] font-semibold text-[#1F1F1F]">左：原始 PDF 页</h3>
           {pdfError ? <Notice tone="error">原件加载失败：{pdfError}</Notice> : null}
           <PdfPageView data={pdf} pageNumber={item.page_no ?? 1} highlights={bbox ? [bbox] : []} scale={1} label="原件" />
         </div>
-        <div className="min-w-0 rounded border border-slate-200 p-2">
-          <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-xs font-semibold text-slate-600">右：OCR 回拼框体（1:1 版式）</h3>
+        <div className="min-w-0 rounded-md border border-[#E1E3E1] bg-[#EDF2FA] p-2.5">
+          <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-[12px] font-semibold text-[#1F1F1F]">右：OCR 回拼框体（1:1 版式）</h3>
             {reconstructedSrc ? (
               <div className="flex items-center gap-1 text-xs">
                 <Button
@@ -403,7 +390,17 @@ function AnomalyCompare({ alertId, onResolved }: { alertId: string; onResolved: 
   );
 }
 
-export function OcrReviewBoard({ refreshToken = 0 }: { refreshToken?: number }) {
+export function OcrReviewBoard({
+  refreshToken = 0,
+  onBackToDocs,
+  onQueueChanged,
+  onOpenTwinCompare,
+}: {
+  refreshToken?: number;
+  onBackToDocs?: () => void;
+  onQueueChanged?: () => void;
+  onOpenTwinCompare?: (target: { docId: string; pageNo: number; alertId?: string | null }) => void;
+}) {
   const api = useApi();
   const [onlyPending, setOnlyPending] = useState(true);
   const [items, setItems] = useState<OcrAnomalyItem[]>([]);
@@ -430,57 +427,122 @@ export function OcrReviewBoard({ refreshToken = 0 }: { refreshToken?: number }) 
 
   const sorted = useMemo(() => sortBySeverity(items), [items]);
 
+  const handleResolved = () => {
+    void load();
+    onQueueChanged?.();
+  };
+
   return (
     <Card
-      title={`OCR 质检异常抽检（${sorted.length}）`}
+      title={
+        <span className="inline-flex flex-wrap items-center gap-2">
+          {onBackToDocs ? (
+            <button
+              type="button"
+              onClick={onBackToDocs}
+              data-testid="ocr-back-to-docs"
+              className="rounded px-1.5 py-0.5 text-[12px] font-medium text-[#0B57D0] hover:bg-[#F0F4F9]"
+            >
+              ← 返回文档列表
+            </button>
+          ) : null}
+          <span>OCR 质检异常抽检（{sorted.length}）</span>
+        </span>
+      }
       actions={
         <>
-          <label className="flex items-center gap-1 text-sm">
-            <input type="checkbox" checked={onlyPending} onChange={(e) => setOnlyPending(e.target.checked)} />
-            仅待处置
-          </label>
+          <div className="inline-flex items-center rounded-md bg-[#F0F4F9] p-0.5 text-[11.5px]">
+            <button
+              type="button"
+              onClick={() => setOnlyPending(true)}
+              aria-pressed={onlyPending}
+              className={`rounded px-2 py-0.5 font-medium ${
+                onlyPending ? "bg-[#D3E3FD] font-semibold text-[#041E49]" : "text-[#444746]"
+              }`}
+            >
+              仅待处置
+            </button>
+            <button
+              type="button"
+              onClick={() => setOnlyPending(false)}
+              aria-pressed={!onlyPending}
+              className={`rounded px-2 py-0.5 font-medium ${
+                !onlyPending ? "bg-[#D3E3FD] font-semibold text-[#041E49]" : "text-[#444746]"
+              }`}
+            >
+              全部记录
+            </button>
+          </div>
           <Button onClick={() => void load()}>刷新</Button>
         </>
       }
     >
       {error ? <Notice tone="error">{error}</Notice> : null}
-      {loading && items.length === 0 ? <p className="text-sm text-slate-500">加载中…</p> : null}
+      {loading && items.length === 0 ? <p className="text-[12.5px] text-[#747775]">加载中…</p> : null}
       {!loading && sorted.length === 0 && !error ? <Notice tone="success">暂无待抽检异常页。</Notice> : null}
       {sorted.length > 0 ? (
-        <table className="w-full text-left text-sm">
-          <thead className="text-xs text-slate-500">
-            <tr>
-              <th className="py-1">风险分</th>
-              <th>文档</th>
-              <th>页</th>
-              <th>原因</th>
-              <th>状态</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {sorted.map((it) => (
-              <tr key={it.alert_id} className={`border-t border-slate-100 ${selected === it.alert_id ? "bg-indigo-50" : ""}`}>
-                <td className="py-1.5 font-mono">{(it.severity_score ?? 0).toFixed(2)}</td>
-                <td className="max-w-xs truncate">{it.doc_title || it.doc_id}</td>
-                <td>{it.page_no ?? 1}</td>
-                <td>{REASON_LABEL[it.reason] ?? it.reason}</td>
-                <td>
-                  <Badge tone={statusTone(it.review_status)}>{it.review_status ?? "PENDING"}</Badge>
-                </td>
-                <td className="text-right">
-                  <Button variant="ghost" onClick={() => setSelected(it.alert_id)} aria-label={`抽检 ${it.alert_id}`}>
-                    抽检
-                  </Button>
-                </td>
+        <div className="overflow-x-auto rounded-md border border-[#E1E3E1]">
+          <table className="w-full text-left text-[12.5px]">
+            <thead className="bg-[#F8FAFD] text-[11px] font-medium text-[#444746]">
+              <tr>
+                <th className="px-2.5 py-1.5">风险分</th>
+                <th className="px-2.5 py-1.5">文档</th>
+                <th className="px-2.5 py-1.5">页</th>
+                <th className="px-2.5 py-1.5">原因</th>
+                <th className="px-2.5 py-1.5">状态</th>
+                <th className="px-2.5 py-1.5 text-right">操作</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {sorted.map((it) => (
+                <tr
+                  key={it.alert_id}
+                  className={`border-t border-[#E1E3E1] transition-colors ${
+                    selected === it.alert_id ? "bg-[#D3E3FD]/45" : "hover:bg-[#F8FAFD]"
+                  }`}
+                >
+                  <td className="px-2.5 py-1.5 font-mono font-semibold text-[#B06000] tabular-nums">
+                    {(it.severity_score ?? 0).toFixed(2)}
+                  </td>
+                  <td className="max-w-xs truncate px-2.5 py-1.5 font-medium text-[#1F1F1F]">
+                    {it.doc_title || it.doc_id}
+                  </td>
+                  <td className="px-2.5 py-1.5 font-mono tabular-nums">P{it.page_no ?? 1}</td>
+                  <td className="px-2.5 py-1.5 text-[#444746]">{OCR_REASON_LABEL[it.reason] ?? it.reason}</td>
+                  <td className="px-2.5 py-1.5">
+                    <Badge tone={ocrStatusTone(it.review_status)}>{it.review_status ?? "PENDING"}</Badge>
+                  </td>
+                  <td className="space-x-1 px-2.5 py-1.5 text-right">
+                    {onOpenTwinCompare ? (
+                      <Button
+                        variant="tonal"
+                        className="px-2 py-0.5 text-[11.5px]"
+                        onClick={() =>
+                          onOpenTwinCompare({ docId: it.doc_id, pageNo: it.page_no ?? 1, alertId: it.alert_id })
+                        }
+                        aria-label={`双栏核对 ${it.alert_id}`}
+                      >
+                        双栏核对
+                      </Button>
+                    ) : null}
+                    <Button
+                      variant={selected === it.alert_id ? "tonal" : "ghost"}
+                      className="px-2 py-0.5 text-[11.5px]"
+                      onClick={() => setSelected(it.alert_id)}
+                      aria-label={`抽检 ${it.alert_id}`}
+                    >
+                      抽检
+                    </Button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       ) : null}
       {selected ? (
-        <div className="mt-4 border-t border-slate-100 pt-4">
-          <AnomalyCompare key={selected} alertId={selected} onResolved={() => void load()} />
+        <div className="mt-3.5 border-t border-[#E1E3E1] pt-3.5">
+          <AnomalyCompare key={selected} alertId={selected} onResolved={handleResolved} />
         </div>
       ) : null}
     </Card>

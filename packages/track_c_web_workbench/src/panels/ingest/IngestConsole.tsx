@@ -2,7 +2,9 @@ import { type FormEvent, useCallback, useEffect, useRef, useState } from "react"
 import { errorMessage } from "../../api/client";
 import type { AuthorityTier, BatchIngestRequest, DocRole, GenreAdapterId, IngestJobStatus } from "../../api/types";
 import { useApi, useEnterprises } from "../../app/providers";
+import { ChevronIcon } from "../../components/icons";
 import { Badge, Button, Card, inputCls, Notice } from "../../components/ui";
+import { IngestJobTelemetry } from "./IngestJobTelemetry";
 
 type LanguageHint = NonNullable<BatchIngestRequest["language_hint"]>;
 
@@ -26,54 +28,7 @@ export function parsePathList(text: string): string[] {
   ];
 }
 
-function JobProgress({ job }: { job: IngestJobStatus }) {
-  const done = job.auto_passed_files + job.low_conf_warn_files + job.failed_files;
-  const pct = job.total_files > 0 ? Math.min(100, Math.round((done / job.total_files) * 100)) : 0;
-  const tone = job.job_status === "FAILED" ? "error" : job.job_status === "COMPLETED" ? "success" : "info";
-  const hasTelemetry =
-    typeof job.peak_gpu_memory_mb === "number" || typeof job.total_elapsed_ms === "number";
-  return (
-    <div className="space-y-2" data-testid="job-progress">
-      <div className="flex items-center gap-2 text-sm">
-        <span className="font-mono">{job.job_id}</span>
-        <Badge tone={tone}>{job.job_status}</Badge>
-        <span className="text-slate-500">
-          {done.toLocaleString()} / {job.total_files.toLocaleString()}（{pct}%）
-        </span>
-      </div>
-      <div
-        className="h-2.5 w-full overflow-hidden rounded bg-slate-200"
-        role="progressbar"
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={pct}
-        aria-label="入库进度"
-      >
-        <div className="h-full bg-indigo-500 transition-all" style={{ width: `${pct}%` }} />
-      </div>
-      <dl className="grid grid-cols-2 gap-2 text-sm md:grid-cols-4">
-        <Stat label="总文件数" value={job.total_files} />
-        <Stat label="已自动入库 AUTO_PASSED" value={job.auto_passed_files} />
-        <Stat label="低置信度告警 LOW_CONFIDENCE_WARN" value={job.low_conf_warn_files} warn={job.low_conf_warn_files > 0} />
-        <Stat label="解析失败 PARSE_FAILED" value={job.failed_files} warn={job.failed_files > 0} />
-      </dl>
-      {hasTelemetry ? (
-        <p className="text-xs text-slate-500" data-testid="job-telemetry">
-          峰值显存 {(job.peak_gpu_memory_mb ?? 0).toFixed(1)} MB · 总耗时 {((job.total_elapsed_ms ?? 0) / 1000).toFixed(1)} s
-        </p>
-      ) : null}
-    </div>
-  );
-}
 
-function Stat({ label, value, warn = false }: { label: string; value: number; warn?: boolean }) {
-  return (
-    <div className={`rounded border px-2 py-1.5 ${warn ? "border-amber-300 bg-amber-50" : "border-slate-200 bg-slate-50"}`}>
-      <dt className="text-xs text-slate-500">{label}</dt>
-      <dd className="font-mono text-lg">{value.toLocaleString()}</dd>
-    </div>
-  );
-}
 
 export function IngestConsole({
   pollMs = 1500,
@@ -97,6 +52,7 @@ export function IngestConsole({
   const [picking, setPicking] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [lookupId, setLookupId] = useState("");
+  const [collapsed, setCollapsed] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const aliveRef = useRef(true);
   const onFinishedRef = useRef(onJobFinished);
@@ -214,27 +170,49 @@ export function IngestConsole({
   };
 
   return (
-    <Card title="文件夹 / 多文件批量入库">
-      <form className="grid gap-3 md:grid-cols-2" onSubmit={onSubmit} aria-label="批量入库表单">
-        <div className="flex flex-col gap-1.5 text-sm md:col-span-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <label htmlFor="ingest-paths-input">本地文件夹或文件绝对路径（每行一个，支持万级目录）</label>
-            <div className="flex items-center gap-2">
-              <Button disabled={picking} onClick={() => void pickPaths("folder")}>
-                浏览文件夹
-              </Button>
-              <Button disabled={picking} onClick={() => void pickPaths("files")}>
-                选择文件
-              </Button>
-            </div>
-          </div>
-          <textarea
-            id="ingest-paths-input"
-            className={`${inputCls} h-24 font-mono`}
-            value={pathsText}
-            onChange={(e) => setPathsText(e.target.value)}
-            placeholder={"D:\\标准库\\GB\nD:\\企业制度\\A公司\\动火安全管理规定.pdf"}
-          />
+    <Card
+      title="文件夹 / 多文件批量入库"
+      actions={
+        <>
+          {collapsed && job ? (
+            <Badge tone={job.job_status === "FAILED" ? "error" : "info"}>{job.job_status}</Badge>
+          ) : null}
+          <Button
+            variant="ghost"
+            onClick={() => setCollapsed((c) => !c)}
+            aria-expanded={!collapsed}
+            data-testid="toggle-ingest-collapse"
+          >
+            <span>{collapsed ? "展开入库台" : "收起入库台"}</span>
+            <ChevronIcon direction={collapsed ? "down" : "up"} />
+          </Button>
+        </>
+      }
+    >
+      {!collapsed ? (
+        <>
+          <form className="grid gap-2.5 md:grid-cols-3" onSubmit={onSubmit} aria-label="批量入库表单">
+            <div className="flex flex-col gap-1.5 text-[12.5px] md:col-span-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label htmlFor="ingest-paths-input" className="font-medium text-[#444746]">
+                  本地文件夹或文件绝对路径（每行一个，支持万级目录）
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <Button disabled={picking} onClick={() => void pickPaths("folder")}>
+                    浏览文件夹
+                  </Button>
+                  <Button disabled={picking} onClick={() => void pickPaths("files")}>
+                    选择文件
+                  </Button>
+                </div>
+              </div>
+              <textarea
+                id="ingest-paths-input"
+                className={`${inputCls} h-20 bg-[#F0F4F9]/60 font-mono`}
+                value={pathsText}
+                onChange={(e) => setPathsText(e.target.value)}
+                placeholder={"D:\\标准库\\GB\nD:\\企业制度\\A公司\\动火安全管理规定.pdf"}
+              />
           {pickerHint ? (
             <div data-testid="picker-unsupported">
               <Notice tone="info">{pickerHint}</Notice>
@@ -301,27 +279,31 @@ export function IngestConsole({
             ))}
           </select>
         </label>
-        <div className="flex items-center gap-2 md:col-span-2">
+        <div className="flex flex-wrap items-center gap-2 md:col-span-3">
           <Button type="submit" variant="primary" disabled={submitting}>
             {submitting ? "提交中…" : "开始批量入库"}
           </Button>
-          <span className="text-xs text-slate-500">全程零逐份人工确认；低置信度页自动进入下方抽检队列。</span>
+          <span className="text-[11.5px] text-[#747775]">全程零逐份人工确认；低置信度页自动进入 OCR 抽检队列。</span>
         </div>
-      </form>
-      <div className="mt-4 flex items-center gap-2 border-t border-slate-100 pt-3">
-        <input
-          className={`${inputCls} max-w-xs font-mono`}
-          aria-label="任务 job_id"
-          placeholder="已有任务 job_id"
-          value={lookupId}
-          onChange={(e) => setLookupId(e.target.value)}
-        />
-        <Button onClick={onLookup}>查询任务进度</Button>
-      </div>
-      <div className="mt-3 space-y-3">
-        {error ? <Notice tone="error">{error}</Notice> : null}
-        {job ? <JobProgress job={job} /> : null}
-      </div>
+          </form>
+          <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[#E1E3E1] pt-2.5">
+            <input
+              className={`${inputCls} max-w-xs font-mono`}
+              aria-label="任务 job_id"
+              placeholder="已有任务 job_id"
+              value={lookupId}
+              onChange={(e) => setLookupId(e.target.value)}
+            />
+            <Button onClick={onLookup}>查询任务进度</Button>
+          </div>
+        </>
+      ) : null}
+      {(error || job) ? (
+        <div className={`${collapsed ? "" : "mt-2.5"} space-y-2.5`}>
+          {error ? <Notice tone="error">{error}</Notice> : null}
+          {job ? <IngestJobTelemetry job={job} /> : null}
+        </div>
+      ) : null}
     </Card>
   );
 }

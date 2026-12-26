@@ -81,21 +81,21 @@ function FigureCard({
 
   return (
     <div
-      className="flex flex-col justify-between gap-2 rounded-md border border-slate-200 bg-slate-50/60 p-2"
+      className="flex flex-col justify-between gap-1.5 rounded-md border border-[#E1E3E1] bg-[#F8FAFD] p-2"
       data-testid={`figure-card-${figure.key}`}
     >
       <div>
         {src ? (
           <button
             type="button"
-            className="group relative block w-full overflow-hidden rounded border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            className="group relative block w-full overflow-hidden rounded border border-[#E1E3E1] bg-white focus:outline-none focus:ring-2 focus:ring-[#0B57D0]/30"
             onClick={() => onOpenLightbox(figure, src)}
             aria-label={`查看大图 ${figure.caption}`}
           >
             <img
               src={src}
               alt={figure.caption}
-              className="h-32 w-full object-contain transition group-hover:scale-[1.02]"
+              className="h-28 w-full object-contain transition group-hover:scale-[1.02]"
               onError={() => {
                 setSrc(null);
                 setLoadFailed(true);
@@ -103,12 +103,12 @@ function FigureCard({
             />
           </button>
         ) : (
-          <div className="flex h-24 items-center justify-center rounded border border-dashed border-slate-300 bg-white px-2 text-center text-xs text-slate-500">
+          <div className="flex h-20 items-center justify-center rounded border border-dashed border-[#C4C7C5] bg-white px-2 text-center text-[11px] text-[#747775]">
             {figure.artifactId && !loadFailed ? "正在加载附图缩略图…" : "未提供独立附图切片，可在原件页高亮查看"}
           </div>
         )}
-        <div className="mt-1.5 text-xs font-medium text-slate-800">{figure.caption}</div>
-        {figure.pageNo ? <div className="text-[11px] text-slate-500">第 {figure.pageNo} 页</div> : null}
+        <div className="mt-1 text-[11.5px] font-medium text-[#1F1F1F]">{figure.caption}</div>
+        {figure.pageNo ? <div className="font-mono text-[10.5px] text-[#747775] tabular-nums">第 {figure.pageNo} 页</div> : null}
       </div>
       <div className="flex flex-wrap gap-1">
         {src ? (
@@ -158,9 +158,9 @@ export function FigureGallery({
   };
 
   return (
-    <div className="space-y-2 text-sm" data-testid="figure-gallery">
-      <div className="font-medium">关联工程附图（{figures.length}）</div>
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+    <div className="space-y-1.5 border-t border-[#E1E3E1] pt-2 text-[12px]" data-testid="figure-gallery">
+      <div className="text-[11px] font-semibold text-[#444746]">关联工程附图（{figures.length}）</div>
+      <div className="grid grid-cols-1 gap-1.5">
         {figures.map((fig) => (
           <FigureCard
             key={fig.key}

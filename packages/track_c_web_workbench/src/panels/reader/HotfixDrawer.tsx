@@ -125,34 +125,43 @@ export function HotfixDrawer({
   return (
     <aside
       aria-label="原地热修抽屉"
-      className="fixed inset-y-0 right-0 z-20 flex w-full max-w-md flex-col gap-3 overflow-y-auto border-l border-slate-200 bg-white p-4 shadow-xl"
+      className="z-20 flex max-h-[52vh] w-full shrink-0 flex-col gap-2.5 overflow-y-auto border-t border-[#E1E3E1] bg-white p-3.5 shadow-lg"
     >
-      <div className="flex items-center justify-between">
-        <h2 className="text-base font-semibold">原地热修 · {clause.clause_path || clause.clause_id}</h2>
-        <Button variant="ghost" onClick={onClose}>
+      <div className="flex items-center justify-between border-b border-[#E1E3E1] pb-2">
+        <h2 className="text-[13px] font-semibold text-[#1F1F1F]">
+          原地热修 · <span className="font-mono text-[#0B57D0]">{clause.clause_path || clause.clause_id}</span>
+        </h2>
+        <Button variant="ghost" className="px-2 py-0.5 text-[11.5px]" onClick={onClose}>
           关闭
         </Button>
       </div>
-      <form className="flex flex-col gap-3" onSubmit={submit}>
-        <fieldset className="flex gap-4 text-sm">
-          <legend className="mb-1 text-xs text-slate-500">热修模式 op_type</legend>
-          <label className="flex items-center gap-1">
-            <input type="radio" name="op_type" checked={mode === "TEXT_FIX"} onChange={() => switchMode("TEXT_FIX")} />
-            TEXT_FIX 改错字
-          </label>
-          <label className="flex items-center gap-1">
-            <input
-              type="radio"
-              name="op_type"
-              checked={mode === "IMAGE_TO_TEXT"}
-              onChange={() => switchMode("IMAGE_TO_TEXT")}
-            />
-            IMAGE_TO_TEXT 误切图补录
-          </label>
-        </fieldset>
-        <div>
+      <form className="flex flex-col gap-2.5" onSubmit={submit}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <fieldset className="flex flex-wrap gap-3 text-[12px] text-[#1F1F1F]">
+            <legend className="sr-only">热修模式 op_type</legend>
+            <label className="flex cursor-pointer items-center gap-1">
+              <input
+                type="radio"
+                name="op_type"
+                className="accent-[#0B57D0]"
+                checked={mode === "TEXT_FIX"}
+                onChange={() => switchMode("TEXT_FIX")}
+              />
+              <span>TEXT_FIX 改错字</span>
+            </label>
+            <label className="flex cursor-pointer items-center gap-1">
+              <input
+                type="radio"
+                name="op_type"
+                className="accent-[#0B57D0]"
+                checked={mode === "IMAGE_TO_TEXT"}
+                onChange={() => switchMode("IMAGE_TO_TEXT")}
+              />
+              <span>IMAGE_TO_TEXT 误切图补录</span>
+            </label>
+          </fieldset>
           <Button
-            variant={canvasSelectActive ? "primary" : "secondary"}
+            variant={canvasSelectActive ? "tonal" : "secondary"}
             aria-pressed={canvasSelectActive}
             onClick={toggleCanvasPicker}
           >
@@ -160,13 +169,13 @@ export function HotfixDrawer({
           </Button>
         </div>
         {mode === "IMAGE_TO_TEXT" ? (
-          <fieldset className="space-y-1.5 rounded border border-slate-200 bg-slate-50/70 p-2.5 text-sm">
-            <legend className="px-1 text-xs font-medium text-slate-600">
+          <fieldset className="space-y-1 rounded-md border border-[#D3E3FD] bg-[#F0F4F9] p-2 text-[12px]">
+            <legend className="px-1 text-[11px] font-medium text-[#041E49]">
               框选区域 crop_bbox（TOPLEFT 归一化 0~1，支持画布拖拽或微调）
             </legend>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
               {(["x0", "y0", "x1", "y1"] as const).map((axis, idx) => (
-                <label key={axis} className="flex flex-col gap-0.5 text-xs text-slate-600">
+                <label key={axis} className="flex flex-col gap-0.5 font-mono text-[11px] text-[#444746]">
                   {axis}
                   <input
                     type="number"
@@ -174,7 +183,7 @@ export function HotfixDrawer({
                     min={0}
                     max={1}
                     aria-label={`crop_bbox ${axis}`}
-                    className={`${inputCls} font-mono`}
+                    className={`${inputCls} font-mono tabular-nums`}
                     value={coords[idx as 0 | 1 | 2 | 3]}
                     onChange={(e) => updateCoord(idx as 0 | 1 | 2 | 3, e.target.value)}
                   />
@@ -183,14 +192,16 @@ export function HotfixDrawer({
             </div>
           </fieldset>
         ) : null}
-        <label className="flex flex-col gap-1 text-sm">
-          修正后的条款正文 patched_text
-          <textarea className={`${inputCls} h-48`} value={text} onChange={(e) => setText(e.target.value)} />
-        </label>
-        <label className="flex flex-col gap-1 text-sm">
-          操作备注 operator_note
-          <input className={inputCls} value={note} onChange={(e) => setNote(e.target.value)} />
-        </label>
+        <div className="grid gap-2 md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+          <label className="flex flex-col gap-1 text-[12px] font-medium text-[#444746]">
+            修正后的条款正文 patched_text
+            <textarea className={`${inputCls} h-24`} value={text} onChange={(e) => setText(e.target.value)} />
+          </label>
+          <label className="flex flex-col gap-1 text-[12px] font-medium text-[#444746]">
+            操作备注 operator_note
+            <input className={inputCls} value={note} onChange={(e) => setNote(e.target.value)} />
+          </label>
+        </div>
         {error ? <Notice tone="error">{error}</Notice> : null}
         <Button type="submit" variant="primary" disabled={busy}>
           {busy ? "同步中…" : "提交热修并同步"}

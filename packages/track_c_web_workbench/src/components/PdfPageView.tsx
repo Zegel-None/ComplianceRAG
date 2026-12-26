@@ -1,12 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { bboxToOverlay, normalizeDragRect } from "../lib/bbox";
 import type { Bbox, CoordOrigin } from "../lib/deeplink";
+import { RedLocatingArrow } from "./icons";
+import { PdfExtraPageCanvas } from "./PdfExtraPageCanvas";
 
 export interface PdfPageViewProps {
   /** Raw PDF bytes (from GET /api/v1/reader/raw-pdf/{doc_id}); null = not loaded yet. */
   data: ArrayBuffer | null;
   pageNumber: number;
   highlights?: Bbox[];
+  siblingHighlights?: Bbox[];
+  showRedArrow?: boolean;
+  scrollMode?: "single" | "continuous";
   origin?: CoordOrigin;
   scale?: number;
   label?: string;
@@ -16,6 +21,8 @@ export interface PdfPageViewProps {
   selectedBbox?: Bbox | null;
   /** Fired when user finishes dragging a valid region on the PDF canvas. */
   onSelectBbox?: (bbox: Bbox) => void;
+  onNumPages?: (numPages: number) => void;
+  onPageSelect?: (page: number) => void;
 }
 
 type ViewState =
@@ -39,12 +46,17 @@ export function PdfPageView({
   data,
   pageNumber,
   highlights = [],
+  siblingHighlights = [],
+  showRedArrow = true,
+  scrollMode = "single",
   origin = "TOPLEFT",
   scale = 1.4,
   label,
   selectable = false,
   selectedBbox = null,
   onSelectBbox,
+  onNumPages,
+  onPageSelect,
 }: PdfPageViewProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -53,6 +65,8 @@ export function PdfPageView({
   const dragRef = useRef<DragState | null>(null);
   const onSelectRef = useRef(onSelectBbox);
   onSelectRef.current = onSelectBbox;
+  const onNumPagesRef = useRef(onNumPages);
+  onNumPagesRef.current = onNumPages;
 
   useEffect(() => {
     if (!data) {
@@ -86,6 +100,7 @@ export function PdfPageView({
         await page.render({ canvas, canvasContext: ctx, viewport }).promise;
         page.cleanup();
         if (!cancelled) {
+          onNumPagesRef.current?.(doc.numPages);
           setState({
             kind: "ready",
             numPages: doc.numPages,
@@ -192,6 +207,19 @@ export function PdfPageView({
           .map((b) => bboxToOverlay(b, origin, { width: state.baseW, height: state.baseH }))
           .filter((r) => r !== null)
       : [];
+  const siblingOverlays =
+    state.kind === "ready"
+      ? siblingHighlights
+          .map((b) => bboxToOverlay(b, origin, { width: state.baseW, height: state.baseH }))
+          .filter((r) => r !== null)
+      : [];
+
+  const beforePages: number[] = [];
+  const afterPages: number[] = [];
+  if (scrollMode === "continuous" && state.kind === "ready" && state.numPages > 1) {
+    for (let p = Math.max(1, pageNumber - 2); p < pageNumber; p += 1) beforePages.push(p);
+    for (let p = pageNumber + 1; p <= Math.min(state.numPages, pageNumber + 2); p += 1) afterPages.push(p);
+  }
 
   const liveDragBbox = drag
     ? normalizeDragRect(drag.startX, drag.startY, drag.currentX, drag.currentY, drag.stageWidth, drag.stageHeight)
@@ -201,34 +229,37 @@ export function PdfPageView({
     !liveDragOverlay && selectedBbox ? bboxToOverlay(selectedBbox, "TOPLEFT") : null;
 
   return (
-    <div className="flex flex-col gap-2" data-testid="pdf-page-view">
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-        <span>
+    <div className="mx-auto flex w-full flex-col gap-2.5" data-testid="pdf-page-view" data-scroll-mode={scrollMode}>
+      {beforePages.map((p) => (
+        <PdfExtraPageCanvas key={p} data={data} pageNumber={p} scale={scale} onActivatePage={onPageSelect} />
+      ))}
+      <div className="mx-auto flex w-full flex-wrap items-center justify-between gap-2 text-[11.5px] text-[#444746]" style={state.kind === "ready" ? { maxWidth: state.width } : undefined}>
+        <span className="font-mono tabular-nums">
           {label ? `${label} · ` : ""}第 {pageNumber} 页
           {state.kind === "ready" ? ` / 共 ${state.numPages} 页` : ""}
         </span>
         {selectable ? (
-          <span className="rounded bg-indigo-50 px-2 py-0.5 font-medium text-indigo-700" data-testid="pdf-select-hint">
+          <span className="rounded bg-[#D3E3FD] px-2 py-0.5 font-medium text-[#041E49]" data-testid="pdf-select-hint">
             拖拽框选模式已开启：按住左键在页面上划定补录区域
           </span>
         ) : null}
       </div>
-      {state.kind === "loading" ? <div className="text-sm text-slate-500">正在离线渲染 PDF…</div> : null}
+      {state.kind === "loading" ? <div className="text-[12.5px] text-[#747775]">正在离线渲染 PDF…</div> : null}
       {state.kind === "out_of_range" ? (
-        <div role="alert" className="rounded border border-amber-200 bg-amber-50 p-2 text-sm text-amber-900">
+        <div role="alert" className="rounded border border-[#F9AB00] bg-[#FEF7E0] p-2 text-[12.5px] text-[#B06000]">
           目标页码 {pageNumber} 超出原件范围（共 {state.numPages} 页），已保留条款正文与高亮坐标供核对。
         </div>
       ) : null}
       {state.kind === "error" ? (
-        <div role="alert" className="rounded border border-rose-200 bg-rose-50 p-2 text-sm text-rose-800">
+        <div role="alert" className="rounded border border-[#F2B8B5] bg-[#FCE8E6] p-2 text-[12.5px] text-[#B3261E]">
           PDF 渲染失败：{state.message}
         </div>
       ) : null}
       <div
         ref={stageRef}
         data-testid="pdf-canvas-stage"
-        className={`relative w-full overflow-hidden border border-slate-300 bg-white shadow ${
-          selectable ? "cursor-crosshair select-none ring-2 ring-indigo-300" : ""
+        className={`relative mx-auto w-full overflow-hidden rounded-xs border border-[#C4C7C5] bg-white shadow-sm ${
+          selectable ? "cursor-crosshair select-none ring-2 ring-[#0B57D0]" : ""
         }`}
         style={
           state.kind === "ready"
@@ -241,14 +272,35 @@ export function PdfPageView({
           <div
             key={`${r.left}-${r.top}-${r.width}-${r.height}`}
             data-testid="bbox-highlight"
-            className="pointer-events-none absolute border-2 border-amber-500 bg-amber-300/30"
+            className="pointer-events-none absolute border border-[#D93025]/75 bg-[#D93025]/10"
             style={{ left: `${r.left}%`, top: `${r.top}%`, width: `${r.width}%`, height: `${r.height}%` }}
           />
         ))}
+        {showRedArrow && overlays[0] ? (
+          <div
+            data-testid="pdf-red-arrow"
+            className="pointer-events-none absolute left-1 z-10 -translate-y-1/2 drop-shadow-xs"
+            style={{ top: `${overlays[0].top + overlays[0].height / 2}%` }}
+          >
+            <RedLocatingArrow />
+          </div>
+        ) : null}
+        {showRedArrow
+          ? [...overlays.slice(1), ...siblingOverlays].map((r) => (
+              <div
+                key={`sib-${r.left}-${r.top}`}
+                data-testid="pdf-sibling-red-arrow"
+                className="pointer-events-none absolute left-1 z-10 -translate-y-1/2"
+                style={{ top: `${r.top + r.height / 2}%` }}
+              >
+                <RedLocatingArrow muted />
+              </div>
+            ))
+          : null}
         {committedOverlay ? (
           <div
             data-testid="selected-crop-box"
-            className="pointer-events-none absolute border-2 border-dashed border-emerald-600 bg-emerald-400/20"
+            className="pointer-events-none absolute border-2 border-dashed border-[#0B57D0] bg-[#0B57D0]/12"
             style={{
               left: `${committedOverlay.left}%`,
               top: `${committedOverlay.top}%`,
@@ -260,7 +312,7 @@ export function PdfPageView({
         {liveDragOverlay ? (
           <div
             data-testid="drag-selection-box"
-            className="pointer-events-none absolute border-2 border-dashed border-indigo-600 bg-indigo-500/20"
+            className="pointer-events-none absolute border-2 border-dashed border-[#0B57D0] bg-[#0B57D0]/15"
             style={{
               left: `${liveDragOverlay.left}%`,
               top: `${liveDragOverlay.top}%`,
@@ -270,6 +322,9 @@ export function PdfPageView({
           />
         ) : null}
       </div>
+      {afterPages.map((p) => (
+        <PdfExtraPageCanvas key={p} data={data} pageNumber={p} scale={scale} onActivatePage={onPageSelect} />
+      ))}
     </div>
   );
 }

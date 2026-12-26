@@ -17,17 +17,45 @@ vi.mock("../lib/pdfjs", () => ({
   }),
 }));
 
-describe("normalizeDragRect & PdfPageView canvas drag selection", () => {
+describe("normalizeDragRect, PdfPageView #D93025 locating arrow & canvas drag selection", () => {
   it("converts pixel drag coords to TOPLEFT normalized [x0, y0, x1, y1] rounded to 4 decimals", () => {
     expect(normalizeDragRect(50, 100, 350, 500, 500, 1000)).toEqual([0.1, 0.1, 0.7, 0.5]);
-    // Reverse drag (bottom-right to top-left) and clamping outside bounds
     expect(normalizeDragRect(425.123, 810, -20, 123.456, 500, 1000)).toEqual([0, 0.1235, 0.8502, 0.81]);
-    // Zero-area click rejected
     expect(normalizeDragRect(100, 100, 100, 100, 500, 1000)).toBeNull();
   });
 
+  it("renders the #D93025 locating red arrow at target bbox midpoint, muted sibling arrows, and continuous pages", async () => {
+    const getContextSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue({} as CanvasRenderingContext2D);
+    render(
+      <PdfPageView
+        data={new Uint8Array([0x25, 0x50, 0x44, 0x46]).buffer}
+        pageNumber={2}
+        highlights={[[0.1, 0.2, 0.88, 0.4]]}
+        siblingHighlights={[[0.1, 0.6, 0.88, 0.7]]}
+        scrollMode="continuous"
+        scale={1}
+      />,
+    );
+    await waitFor(() => expect(screen.getByText(/第 2 页 \/ 共 5 页/)).toBeInTheDocument());
+
+    const arrow = screen.getByTestId("pdf-red-arrow");
+    expect(arrow).toHaveStyle({ top: "30%" });
+    expect(arrow.querySelector("path")).toHaveAttribute("fill", "#D93025");
+
+    const siblingArrow = screen.getByTestId("pdf-sibling-red-arrow");
+    expect(siblingArrow).toHaveStyle({ top: "65%" });
+
+    expect(screen.getByTestId("pdf-continuous-page-1")).toBeInTheDocument();
+    expect(screen.getByTestId("pdf-continuous-page-3")).toBeInTheDocument();
+    getContextSpy.mockRestore();
+  });
+
   it("draws a live dashed selection box and emits normalized TOPLEFT crop_bbox on mouseup", async () => {
-    const getContextSpy = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({} as CanvasRenderingContext2D);
+    const getContextSpy = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue({} as CanvasRenderingContext2D);
     const onSelect = vi.fn();
     render(
       <PdfPageView

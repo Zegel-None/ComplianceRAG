@@ -58,15 +58,17 @@ export function BackupWizard() {
   };
 
   return (
-    <Card title="分包脱敏备份导出" actions={<Badge>步骤 {step} / {scope === "WITH_ENTERPRISE_PRIVATE" ? 3 : 2}</Badge>}>
+    <Card title="分包脱敏备份导出" actions={<Badge tone="info">步骤 {step} / {scope === "WITH_ENTERPRISE_PRIVATE" ? 3 : 2}</Badge>}>
       {step === 1 ? (
         <div className="space-y-3">
-          <div className="grid gap-3 md:grid-cols-2" role="radiogroup" aria-label="备份范围">
+          <div className="grid gap-2.5 md:grid-cols-2" role="radiogroup" aria-label="备份范围">
             {SCOPES.map((s) => (
               <label
                 key={s.value}
-                className={`cursor-pointer rounded-lg border-2 p-3 text-sm ${
-                  scope === s.value ? "border-indigo-500 bg-indigo-50" : "border-slate-200"
+                className={`cursor-pointer rounded-lg border p-3 text-[12.5px] transition-colors ${
+                  scope === s.value
+                    ? "border-[#0B57D0] bg-[#F0F4F9] ring-1 ring-[#0B57D0]"
+                    : "border-[#E1E3E1] bg-white hover:bg-[#F8FAFD]"
                 }`}
               >
                 <div className="flex items-center gap-2">
@@ -76,13 +78,16 @@ export function BackupWizard() {
                     aria-label={s.title}
                     checked={scope === s.value}
                     onChange={() => setScope(s.value)}
+                    className="accent-[#0B57D0]"
                   />
-                  <span className="font-semibold">{s.title}</span>
+                  <span className="font-semibold text-[#1F1F1F]">{s.title}</span>
                 </div>
-                <code className="text-xs text-slate-500">{s.value}</code>
-                <p className="mt-1 text-slate-600">{s.desc}</p>
-                <p className="mt-1 text-xs text-emerald-700">包含：{s.includes.join("、")}</p>
-                {s.excludes.length > 0 ? <p className="text-xs text-rose-700">零残留：{s.excludes.join("、")}</p> : null}
+                <code className="mt-0.5 block text-[11px] text-[#444746]">{s.value}</code>
+                <p className="mt-1.5 text-[#444746]">{s.desc}</p>
+                <p className="mt-1.5 text-[11.5px] font-medium text-[#137333]">包含：{s.includes.join("、")}</p>
+                {s.excludes.length > 0 ? (
+                  <p className="mt-0.5 text-[11.5px] font-medium text-[#B3261E]">零残留：{s.excludes.join("、")}</p>
+                ) : null}
               </label>
             ))}
           </div>

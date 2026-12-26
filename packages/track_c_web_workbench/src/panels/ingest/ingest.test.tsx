@@ -342,4 +342,78 @@ describe("DocsManager (enable/disable, replace_doc_id, delete)", () => {
       replace_doc_id: "doc_corp_hotwork",
     });
   });
+
+  it("switches IngestPanel between 2-column DocsManager and inline OCR Review sub-view, and collapses IngestConsole", async () => {
+    const user = userEvent.setup();
+    renderWithServer(<IngestPanel />);
+    expect(await screen.findByTestId("docs-filter-rail")).toBeInTheDocument();
+    expect(await screen.findByTestId("doc-row-doc_gb50016_2014")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("ocr-pending-badge")).toHaveTextContent("1"));
+
+    // Collapse & re-expand batch ingest card
+    await user.click(screen.getByTestId("toggle-ingest-collapse"));
+    expect(screen.queryByRole("form", { name: "批量入库表单" })).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("toggle-ingest-collapse"));
+    expect(screen.getByRole("form", { name: "批量入库表单" })).toBeInTheDocument();
+
+    // Switch to OCR Review sub-view and return via breadcrumb
+    await user.click(screen.getByTestId("toggle-ocr-subview"));
+    expect(await screen.findByRole("button", { name: "抽检 alert-01" })).toBeInTheDocument();
+    await user.click(screen.getByTestId("ocr-back-to-docs"));
+    expect(await screen.findByTestId("docs-filter-rail")).toBeInTheDocument();
+  });
+
+  it("opens 1:1 OcrTwinPageCompare from DocsManager (including 0-alert docs), toggles semantic layers, renders diff-match-patch & KaTeX, and jumps doubts with J/K", async () => {
+    const user = userEvent.setup();
+    const { server } = renderWithServer(<IngestPanel />);
+    expect(await screen.findByTestId("doc-row-doc_corp_hotwork")).toBeInTheDocument();
+
+    // 1) Open Twin Compare on 0-alert clean document directly from DocsManager
+    await user.click(screen.getByRole("button", { name: "双栏核对 doc_corp_hotwork" }));
+    const twin = await screen.findByTestId("ocr-twin-compare");
+    await waitFor(() => expect(within(twin).getByTestId("twin-qa-stats")).toHaveTextContent("待拍板存疑 0"));
+    expect(within(twin).getByTestId("twin-a4-fallback")).toBeInTheDocument();
+
+    // 2) Switch document in toolbar to GB 50016-2014 (which has vector reconstructed_pdf + semantic palette + doubts)
+    await user.selectOptions(within(twin).getByRole("combobox", { name: "切换核对文档" }), "doc_gb50016_2014");
+    await waitFor(() => expect(within(twin).getByTestId("twin-qa-stats")).toHaveTextContent("待拍板存疑 2"));
+    expect(within(twin).getByTestId("twin-box-H1_CHAPTER")).toBeInTheDocument();
+    expect(within(twin).getByTestId("twin-box-PROVISO_NOTE")).toBeInTheDocument();
+    expect(within(twin).getByTestId("twin-box-BODY_CLAUSE")).toHaveAttribute("data-qa-state", "DOUBT_PENDING");
+
+    // 3) Layer mode switcher: '仅结构骨架' hides clean PROVISO_NOTE; '纯排版' hides clean H1_CHAPTER while keeping DOUBT_PENDING
+    const layerBar = within(twin).getByTestId("twin-layer-mode");
+    await user.click(within(layerBar).getByRole("button", { name: "仅结构骨架" }));
+    expect(within(twin).queryByTestId("twin-box-PROVISO_NOTE")).not.toBeInTheDocument();
+    expect(within(twin).getByTestId("twin-box-H1_CHAPTER")).toBeInTheDocument();
+
+    await user.click(within(layerBar).getByRole("button", { name: "纯排版" }));
+    expect(within(twin).queryByTestId("twin-box-H1_CHAPTER")).not.toBeInTheDocument();
+    expect(within(twin).getByTestId("twin-box-BODY_CLAUSE")).toBeInTheDocument();
+    await user.click(within(layerBar).getByRole("button", { name: "全部色块" }));
+
+    // 4) Candidate diff-match-patch 1-click fill on auto-selected DOUBT_PENDING box
+    const inspector = within(twin).getByTestId("ocr-hotfix-inspector");
+    expect(within(inspector).getByTestId("ocr-candidate-diff")).toBeInTheDocument();
+    await user.click(within(inspector).getByTestId("apply-candidate-rapid_ocr"));
+    expect(within(inspector).getByRole("textbox", { name: "双栏热修正文" })).toHaveValue("最高容许浓度 ≤ 1.5 mg/m³");
+
+    // 5) Click FORMULA_EXPR box -> renders offline KaTeX live preview
+    await user.click(within(twin).getByTestId("twin-box-FORMULA_EXPR"));
+    expect(await within(twin).findByTestId("katex-formula-preview")).toBeInTheDocument();
+
+    // 6) Keyboard 'j' jumps across pages to the next DOUBT_PENDING box (P1 -> P41 -> P1)
+    await user.keyboard("j");
+    await user.keyboard("j");
+    await waitFor(() => expect(within(twin).getByRole("combobox", { name: "跳转页码" })).toHaveValue("41"));
+    await user.keyboard("k");
+    await waitFor(() => expect(within(twin).getByRole("combobox", { name: "跳转页码" })).toHaveValue("1"));
+
+    // 7) Commit hotfix updates manifest state to HUMAN_VERIFIED
+    await user.click(within(twin).getByTestId("apply-candidate-rapid_ocr"));
+    await user.click(within(twin).getByRole("button", { name: "热修入库" }));
+    await waitFor(() =>
+      expect(server.calls.some((c) => c.path === "/api/v1/reader/hotfix")).toBe(true),
+    );
+  });
 });

@@ -1,22 +1,28 @@
-import { type FormEvent, type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, errorMessage } from "../../api/client";
 import type { EvidenceClauseHit, HotfixResult } from "../../api/types";
-import { useApi } from "../../app/providers";
+import { useApi, useEnterprises } from "../../app/providers";
 import { useRouter } from "../../app/router";
+import { RedLocatingArrow } from "../../components/icons";
 import { PdfPageView } from "../../components/PdfPageView";
-import { Badge, Button, Card, inputCls, Notice } from "../../components/ui";
+import { Button, Card, Notice } from "../../components/ui";
 import { blobToManagedUrl, extractArtifactIdFromUrl } from "../../lib/blobUrl";
 import {
   type Bbox,
-  buildReaderSearch,
-  deepLinkFromInput,
   hasReaderTarget,
   parseReaderDeepLink,
   type ReaderDeepLink,
   resolveReaderTarget,
 } from "../../lib/deeplink";
-import { FigureGallery } from "./FigureGallery";
+import { FloatingClauseNav } from "./FloatingClauseNav";
 import { HotfixDrawer } from "./HotfixDrawer";
+import {
+  computeFitZoomPercent,
+  PdfBottomBar,
+  type PdfScrollMode,
+  zoomPercentToPdfScale,
+} from "./PdfBottomBar";
+import { ReaderToolbar } from "./ReaderToolbar";
 
 type LoadState =
   | { kind: "loading" }
@@ -82,151 +88,102 @@ function findPreviewArtifactId(clause: EvidenceClauseHit | null): string | null 
   return null;
 }
 
-function highlightText(body: string, needle?: string): ReactNode {
-  if (!needle) return body;
-  const i = body.indexOf(needle);
-  if (i < 0) return body;
-  return (
-    <>
-      {body.slice(0, i)}
-      <mark className="bg-amber-200">{needle}</mark>
-      {body.slice(i + needle.length)}
-    </>
-  );
-}
-
-function DeepLinkInput() {
+function EmptyReaderStage() {
   const { navigate } = useRouter();
-  const [value, setValue] = useState("");
-  const submit = (ev: FormEvent) => {
-    ev.preventDefault();
-    const link = deepLinkFromInput(value);
-    if (hasReaderTarget(link)) navigate("reader", buildReaderSearch(link));
-  };
+  const noop = () => undefined;
   return (
-    <Card title="离线原件阅读器">
-      <form className="flex gap-2" onSubmit={submit}>
-        <input
-          className={`${inputCls} font-mono`}
-          aria-label="深链或锚点"
-          placeholder="粘贴 Agent 回答中的深链 / omega:// 锚点 / clause_id"
-          value={value}
-          onChange={(e) => setValue(e.target.value)}
-        />
-        <Button type="submit" variant="primary">
-          打开
-        </Button>
-      </form>
-      <p className="mt-2 text-xs text-slate-500">
-        支持 <code>?clause_id=</code> / <code>?anchor_uri=</code> / <code>?doc_id=&amp;page=&amp;bbox=</code> 参数，纯本地离线渲染。
-      </p>
-    </Card>
-  );
-}
-
-function ClauseDetail({
-  clause,
-  highlight,
-  muting,
-  onToggleMute,
-  onHotfix,
-  onLocateFigure,
-}: {
-  clause: EvidenceClauseHit;
-  highlight?: string;
-  muting: boolean;
-  onToggleMute: () => void;
-  onHotfix: () => void;
-  onLocateFigure: (pageNo: number, bbox?: Bbox) => void;
-}) {
-  const { navigate } = useRouter();
-  const superseded = clause.validity_status === "SUPERSEDED";
-  const muted = Boolean(clause.is_muted);
-  const figureAssets = (clause.figure_assets ?? []).filter((f) => !isPreviewAssetEntry(f));
-
-  return (
-    <div className="space-y-3" data-testid="clause-detail">
-      <div>
-        <div className="text-sm text-slate-500">{clause.doc_title}</div>
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="text-lg font-semibold">{clause.clause_path || clause.clause_id}</h2>
-          <Badge tone={superseded ? "warn" : "success"}>{clause.validity_status ?? "ACTIVE"}</Badge>
-          {clause.is_mandatory_bold ? <Badge tone="error">强制性条文</Badge> : null}
-          <Badge>{clause.verification_state ?? "AUTO_PARSED"}</Badge>
-          {clause.doc_role ? <Badge tone="info">{clause.doc_role}</Badge> : null}
-          {muted ? <Badge tone="warn">已屏蔽检索</Badge> : null}
-          <Button
-            variant={muted ? "secondary" : "ghost"}
-            className="ml-auto px-2 py-1 text-xs"
-            disabled={muting}
-            onClick={onToggleMute}
-          >
-            {muting ? "更新中…" : muted ? "恢复检索" : "屏蔽此噪音条款"}
-          </Button>
+    <div className="flex min-h-[calc(100vh-70px)] flex-col bg-[#EDF2FA]">
+      <ReaderToolbar
+        initialQuery=""
+        navOpen={false}
+        page={1}
+        numPages={null}
+        showingPreview={true}
+        canTogglePreview={false}
+        clause={null}
+        muting={false}
+        onToggleNav={noop}
+        onNavigateSearch={(s) => navigate("reader", s)}
+        onPrevPage={noop}
+        onNextPage={noop}
+        onTogglePreview={noop}
+        onBookmarkClause={noop}
+        onToggleMute={noop}
+        onOpenHotfix={noop}
+      />
+      <div className="flex flex-1 items-center justify-center p-4">
+        <div className="max-w-md rounded-lg border border-[#E1E3E1] bg-white p-5 text-center shadow-xs">
+          <div className="mx-auto mb-2.5 inline-flex items-center gap-2 rounded-full bg-[#FCE8E6] px-3 py-1 text-[11.5px] font-semibold text-[#D93025]">
+            <RedLocatingArrow width={18} height={9} />
+            <span>联动深链原件阅读台</span>
+          </div>
+          <h2 className="text-[14px] font-semibold text-[#1F1F1F]">等待打开条款锚点或本地原件</h2>
+          <p className="mt-1.5 text-[12px] text-[#444746]">
+            在上方深链栏粘贴 Agent 输出的 <code className="rounded bg-[#F0F4F9] px-1">omega://</code> 锚点、
+            <code className="rounded bg-[#F0F4F9] px-1">clause_id</code> 或从知识库/笔记书签一键跳入，离线直达页码并以红色定位箭头标定条款位置。
+          </p>
         </div>
       </div>
-      {muted ? (
-        <Notice tone="warn">该条款已标记为噪音屏蔽，后续合规检索将自动跳过；点击「恢复检索」可重新纳入检索。</Notice>
-      ) : null}
-      {superseded ? (
-        <Notice tone="warn">
-          该条款已被替代{clause.status_note ? `：${clause.status_note}` : ""}
-          {clause.replaced_by_anchor_uri ? (
-            <Button
-              variant="ghost"
-              onClick={() => navigate("reader", buildReaderSearch({ anchorUri: clause.replaced_by_anchor_uri ?? undefined }))}
-            >
-              查看替代条款
-            </Button>
-          ) : null}
-        </Notice>
-      ) : null}
-      <p
-        className={`whitespace-pre-wrap rounded border border-amber-300 bg-amber-50 p-3 leading-relaxed ${
-          clause.is_mandatory_bold ? "font-bold" : ""
-        } ${muted ? "opacity-60" : ""}`}
-        data-testid="clause-body"
-      >
-        {highlightText(clause.body_text, highlight)}
-      </p>
-      {clause.explanation_text ? (
-        <p className="whitespace-pre-wrap rounded bg-slate-50 p-3 text-sm text-slate-700">{clause.explanation_text}</p>
-      ) : null}
-      <FigureGallery assets={figureAssets} onLocateFigure={onLocateFigure} />
-      {clause.cross_ref_uris && clause.cross_ref_uris.length > 0 ? (
-        <div className="text-sm">
-          <div className="font-medium">交叉引用</div>
-          {clause.cross_ref_uris.map((u) => (
-            <Button key={u} variant="ghost" onClick={() => navigate("reader", buildReaderSearch({ anchorUri: u }))}>
-              {u}
-            </Button>
-          ))}
-        </div>
-      ) : null}
-      <div className="break-all font-mono text-xs text-slate-400">{clause.anchor_uri}</div>
-      <Button variant="primary" onClick={onHotfix}>
-        原地热修
-      </Button>
     </div>
   );
 }
 
 function ReaderView({ link }: { link: ReaderDeepLink }) {
   const api = useApi();
+  const { active } = useEnterprises();
   const { navigate } = useRouter();
   const [state, setState] = useState<LoadState>({ kind: "loading" });
   const [pdf, setPdf] = useState<ArrayBuffer | null>(null);
   const [pdfError, setPdfError] = useState<string | null>(null);
+  const [numPages, setNumPages] = useState<number | null>(null);
   const [nonPdfPreview, setNonPdfPreview] = useState<NonPdfPreviewState>({ kind: "none" });
   const [viewMode, setViewMode] = useState<"pdf" | "preview">("pdf");
   const [pageOverride, setPageOverride] = useState<number | null>(null);
   const [figureHighlight, setFigureHighlight] = useState<{ page: number; bbox?: Bbox } | null>(null);
+  const [navOpen, setNavOpen] = useState(true);
+  const [scrollMode, setScrollMode] = useState<PdfScrollMode>("single");
+  const [zoomPct, setZoomPct] = useState(100);
+  const [fitWindow, setFitWindow] = useState(false);
+  const [enterpriseBookmarks, setEnterpriseBookmarks] = useState<string[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [canvasSelectActive, setCanvasSelectActive] = useState(false);
   const [pickedCropBbox, setPickedCropBbox] = useState<Bbox | null>(null);
   const [muting, setMuting] = useState(false);
   const [info, setInfo] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const stageContainerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .listNotes(active?.enterprise_id ?? null)
+      .then((notes) => {
+        if (cancelled) return;
+        const uris = [...new Set(notes.flatMap((n) => n.bookmarked_uris ?? []))];
+        setEnterpriseBookmarks(uris);
+      })
+      .catch(() => {
+        if (!cancelled) setEnterpriseBookmarks([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, active?.enterprise_id]);
+
+  useEffect(() => {
+    if (!fitWindow) return;
+    const el = stageContainerRef.current;
+    if (!el) return;
+    const applyFit = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0) setZoomPct(computeFitZoomPercent(rect.width));
+    };
+    applyFit();
+    if (typeof ResizeObserver === "undefined") return;
+    const obs = new ResizeObserver(() => applyFit());
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [fitWindow]);
 
   const lookupKey = useMemo(
     () => (link.anchorUri || link.clauseId ? { anchor_uri: link.anchorUri, clause_id: link.clauseId } : null),
@@ -414,102 +371,118 @@ function ReaderView({ link }: { link: ReaderDeepLink }) {
   if (figureHighlight?.bbox && figureHighlight.page === page) highlights.push(figureHighlight.bbox);
 
   const showingPreview = Boolean(previewArtifactId) && (viewMode === "preview" || !state.hasPdf || Boolean(pdfError));
+  const canTogglePreview = Boolean(previewArtifactId && state.hasPdf && !pdfError);
+  const filteredFigureAssets = (clause?.figure_assets ?? []).filter((f) => !isPreviewAssetEntry(f));
+  const initialQuery = link.anchorUri ?? link.clauseId ?? link.docId ?? "";
 
   return (
-    <div className="grid gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-      <Card
-        title={showingPreview ? "非 PDF 文档预览" : "原件定位"}
-        actions={
-          <>
-            {previewArtifactId && state.hasPdf && !pdfError ? (
-              <Button variant="ghost" onClick={() => setViewMode((m) => (m === "pdf" ? "preview" : "pdf"))}>
-                {showingPreview ? "切换为 PDF 视图" : "切换为文档预览"}
-              </Button>
-            ) : null}
-            {!showingPreview ? (
-              <>
-                <Button onClick={() => setPageOverride(Math.max(1, page - 1))} disabled={page <= 1}>
-                  上一页
-                </Button>
-                <Button onClick={() => setPageOverride(page + 1)}>下一页</Button>
-              </>
-            ) : null}
-            {back}
-          </>
-        }
-      >
-        {showingPreview ? (
-          <div className="space-y-2" data-testid="non-pdf-preview">
-            {nonPdfPreview.kind === "loading" ? <p className="text-sm text-slate-500">正在加载文档预览…</p> : null}
-            {nonPdfPreview.kind === "error" ? <Notice tone="error">预览加载失败：{nonPdfPreview.message}</Notice> : null}
-            {nonPdfPreview.kind === "html" ? (
-              <iframe
-                title="非 PDF 文档预览"
-                sandbox=""
-                srcDoc={nonPdfPreview.html}
-                data-testid="office-html-preview"
-                className="h-[520px] w-full rounded border border-slate-200 bg-white"
-              />
-            ) : null}
-            {nonPdfPreview.kind === "image" ? (
-              <img
-                src={nonPdfPreview.url}
-                alt="非 PDF 文档预览"
-                data-testid="office-image-preview"
-                className="max-w-full rounded border border-slate-200 bg-white"
-              />
-            ) : null}
-            {nonPdfPreview.kind === "text" ? (
-              <pre
-                data-testid="office-text-preview"
-                className="max-h-[520px] overflow-auto whitespace-pre-wrap rounded border border-slate-200 bg-slate-50 p-3 text-xs"
-              >
-                {nonPdfPreview.text}
-              </pre>
-            ) : null}
-          </div>
-        ) : (
-          <>
-            {!target.docId ? <Notice tone="warn">缺少 doc_id，无法加载原件。</Notice> : null}
-            {state.hasPdf === false && clause ? <Notice tone="warn">服务未提供原件地址（raw_pdf_url 为空）。</Notice> : null}
-            {pdfError ? <Notice tone="error">原件加载失败：{pdfError}</Notice> : null}
-            <PdfPageView
-              data={pdf}
-              pageNumber={page}
-              highlights={highlights}
-              origin={target.origin}
-              label={target.docId}
-              selectable={drawerOpen && canvasSelectActive}
-              selectedBbox={drawerOpen && canvasSelectActive ? (pickedCropBbox ?? target.bbox ?? null) : null}
-              onSelectBbox={(bbox) => setPickedCropBbox(bbox)}
-            />
-            {target.bbox ? (
-              <p className="mt-2 font-mono text-xs text-slate-500" data-testid="target-locator">
-                page={target.page} bbox=[{target.bbox.join(", ")}] origin={target.origin}
-              </p>
-            ) : null}
-          </>
-        )}
-      </Card>
-      <Card title="条款正文">
-        {actionError ? <Notice tone="error">{actionError}</Notice> : null}
-        {info ? <Notice tone="success">{info}</Notice> : null}
-        {clause ? (
-          <ClauseDetail
+    <div className="flex min-h-[calc(100vh-70px)] flex-col bg-[#EDF2FA]">
+      <ReaderToolbar
+        initialQuery={initialQuery}
+        navOpen={navOpen}
+        page={page}
+        numPages={numPages}
+        showingPreview={showingPreview}
+        canTogglePreview={canTogglePreview}
+        clause={clause}
+        muting={muting}
+        onToggleNav={() => setNavOpen((v) => !v)}
+        onNavigateSearch={(s) => navigate("reader", s)}
+        onPrevPage={() => setPageOverride(Math.max(1, page - 1))}
+        onNextPage={() => setPageOverride(page + 1)}
+        onTogglePreview={() => setViewMode((m) => (m === "pdf" ? "preview" : "pdf"))}
+        onBookmarkClause={() => {
+          if (!clause) return;
+          const uri = clause.anchor_uri || clause.clause_id;
+          navigate("enterprise", `?bookmark_uri=${encodeURIComponent(uri)}`);
+        }}
+        onToggleMute={() => void handleToggleMute()}
+        onOpenHotfix={() => {
+          setDrawerOpen((open) => !open);
+          setPickedCropBbox(target.bbox ?? null);
+        }}
+      />
+
+      {actionError || info ? (
+        <div className="space-y-1.5 border-b border-[#E1E3E1] bg-white px-3 py-1.5">
+          {actionError ? <Notice tone="error">{actionError}</Notice> : null}
+          {info ? <Notice tone="success">{info}</Notice> : null}
+        </div>
+      ) : null}
+
+      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+        {navOpen ? (
+          <FloatingClauseNav
             clause={clause}
+            figureAssets={filteredFigureAssets}
             highlight={link.highlight}
-            muting={muting}
-            onToggleMute={() => void handleToggleMute()}
-            onHotfix={() => {
-              setDrawerOpen(true);
-              setPickedCropBbox(target.bbox ?? null);
-            }}
+            enterpriseBookmarks={enterpriseBookmarks}
+            onNavigateSearch={(s) => navigate("reader", s)}
             onLocateFigure={handleLocateFigure}
           />
-        ) : (
-          <p className="text-sm text-slate-500">按 doc_id 直接打开原件（无条款上下文，热修需通过条款深链进入）。</p>
-        )}
-      </Card>
+        ) : null}
+
+        <div ref={stageContainerRef} className="min-w-0 flex-1 overflow-auto bg-[#EDF2FA] p-3">
+          {showingPreview ? (
+            <div className="mx-auto max-w-4xl space-y-2 rounded-lg border border-[#E1E3E1] bg-white p-3" data-testid="non-pdf-preview">
+              {nonPdfPreview.kind === "loading" ? <p className="text-[12.5px] text-[#747775]">正在加载文档预览…</p> : null}
+              {nonPdfPreview.kind === "error" ? <Notice tone="error">预览加载失败：{nonPdfPreview.message}</Notice> : null}
+              {nonPdfPreview.kind === "html" ? (
+                <iframe
+                  title="非 PDF 文档预览"
+                  sandbox=""
+                  srcDoc={nonPdfPreview.html}
+                  data-testid="office-html-preview"
+                  className="h-[540px] w-full rounded border border-[#E1E3E1] bg-white"
+                />
+              ) : null}
+              {nonPdfPreview.kind === "image" ? (
+                <img
+                  src={nonPdfPreview.url}
+                  alt="非 PDF 文档预览"
+                  data-testid="office-image-preview"
+                  className="max-w-full rounded border border-[#E1E3E1] bg-white"
+                />
+              ) : null}
+              {nonPdfPreview.kind === "text" ? (
+                <pre
+                  data-testid="office-text-preview"
+                  className="max-h-[540px] overflow-auto whitespace-pre-wrap rounded border border-[#E1E3E1] bg-[#F8FAFD] p-3 font-mono text-[12px]"
+                >
+                  {nonPdfPreview.text}
+                </pre>
+              ) : null}
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {!target.docId ? <Notice tone="warn">缺少 doc_id，无法加载原件。</Notice> : null}
+              {state.hasPdf === false && clause ? <Notice tone="warn">服务未提供原件地址（raw_pdf_url 为空）。</Notice> : null}
+              {pdfError ? <Notice tone="error">原件加载失败：{pdfError}</Notice> : null}
+              <PdfPageView
+                data={pdf}
+                pageNumber={page}
+                highlights={highlights}
+                scrollMode={scrollMode}
+                showRedArrow
+                origin={target.origin}
+                scale={zoomPercentToPdfScale(zoomPct)}
+                label={target.docId}
+                selectable={drawerOpen && canvasSelectActive}
+                selectedBbox={drawerOpen && canvasSelectActive ? (pickedCropBbox ?? target.bbox ?? null) : null}
+                onSelectBbox={(bbox) => setPickedCropBbox(bbox)}
+                onNumPages={setNumPages}
+                onPageSelect={(p) => setPageOverride(p)}
+              />
+              {target.bbox ? (
+                <p className="text-center font-mono text-[11px] text-[#444746] tabular-nums" data-testid="target-locator">
+                  page={target.page} · bbox=[{target.bbox.join(", ")}] · origin={target.origin}
+                </p>
+              ) : null}
+            </div>
+          )}
+        </div>
+      </div>
+
       {drawerOpen && clause ? (
         <HotfixDrawer
           clause={clause}
@@ -525,6 +498,24 @@ function ReaderView({ link }: { link: ReaderDeepLink }) {
           onApplied={onApplied}
         />
       ) : null}
+
+      {!showingPreview ? (
+        <PdfBottomBar
+          scrollMode={scrollMode}
+          zoomPct={zoomPct}
+          fitWindow={fitWindow}
+          onScrollModeChange={setScrollMode}
+          onZoomChange={(nextPct) => {
+            setFitWindow(false);
+            setZoomPct(nextPct);
+          }}
+          onFitWindowSelect={() => {
+            setFitWindow(true);
+            const width = stageContainerRef.current?.getBoundingClientRect().width ?? 0;
+            setZoomPct(computeFitZoomPercent(width));
+          }}
+        />
+      ) : null}
     </div>
   );
 }
@@ -532,6 +523,6 @@ function ReaderView({ link }: { link: ReaderDeepLink }) {
 export function ReaderPanel() {
   const { search } = useRouter();
   const link = useMemo(() => parseReaderDeepLink(search), [search]);
-  if (!hasReaderTarget(link)) return <DeepLinkInput />;
+  if (!hasReaderTarget(link)) return <EmptyReaderStage />;
   return <ReaderView key={search} link={link} />;
 }

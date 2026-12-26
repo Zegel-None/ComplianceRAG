@@ -1,0 +1,2792 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ComplianceRAG v2.3 — 单实例本地合规工作台交互原型 (渠道库 + 入库校验闸门)</title>
+<style>
+:root{
+  --cr-bg-shell:#f8fafd;
+  --cr-bg-surface:#ffffff;
+  --cr-bg-tonal:#f0f4f9;
+  --cr-bg-stage:#edf2fa;
+  --cr-border-subtle:#e1e3e1;
+  --cr-border-strong:#c4c7c5;
+  --cr-text-primary:#1f1f1f;
+  --cr-text-secondary:#444746;
+  --cr-text-muted:#747775;
+  --cr-primary:#0b57d0;
+  --cr-primary-hover:#0842a0;
+  --cr-primary-tonal:#d3e3fd;
+  --cr-primary-on-tonal:#041e49;
+  --cr-red-arrow:#d93025;
+  --cr-green-text:#137333;
+  --cr-green-bg:#e6f4ea;
+  --cr-amber-text:#b06000;
+  --cr-amber-bg:#fef7e0;
+  --cr-amber-border:#f9ab00;
+  --cr-danger-text:#b3261e;
+  --cr-danger-bg:#fce8e6;
+  --cr-superseded-text:#5f6368;
+  --cr-superseded-bg:#f1f3f4;
+  --cr-purple-text:#6b21a8;
+  --cr-purple-bg:#f3e8ff;
+  --cr-teal-text:#0f766e;
+  --cr-teal-bg:#ccfbf1;
+  font-family:"Inter","Google Sans","PingFang SC","Microsoft YaHei UI",system-ui,-apple-system,"Segoe UI",sans-serif;
+  font-size:13px;
+  line-height:1.45;
+  color:var(--cr-text-primary);
+  background:var(--cr-bg-shell);
+}
+*{box-sizing:border-box}
+html,body{height:100%;overflow:hidden}
+body{margin:0;background:var(--cr-bg-shell);color:var(--cr-text-primary);display:flex;flex-direction:column}
+body.is-resizing,body.is-resizing *{cursor:col-resize!important;user-select:none!important}
+body.is-resizing .pdf-sheet,body.is-resizing .pdf-page-slot{transition:none!important}
+[hidden]{display:none!important}
+.mono,code,pre,kbd{font-family:"JetBrains Mono","Cascadia Mono",Consolas,"Courier New",monospace;font-variant-numeric:tabular-nums}
+.tabular{font-variant-numeric:tabular-nums}
+*{scrollbar-width:thin;scrollbar-color:#c4c7c5 transparent}
+*::-webkit-scrollbar{width:6px;height:6px}
+*::-webkit-scrollbar-track{background:transparent}
+*::-webkit-scrollbar-thumb{background:#c4c7c5;border-radius:999px}
+
+/* Prototype inspector bar (non-business UI, stripped in Stage 5) */
+#ux-proto-bar{
+  display:flex;flex-wrap:wrap;align-items:center;gap:5px;flex-shrink:0;
+  padding:4px 10px;background:#e8eef7;border-bottom:1px dashed #9aa7b8;
+  font-size:11px;color:#334155;z-index:50;
+}
+#ux-proto-bar strong{color:#0f172a;margin-right:2px}
+#ux-proto-bar .sep{width:1px;height:13px;background:#b6c2d2;margin:0 2px}
+#ux-proto-bar button{
+  font-size:11px;padding:2px 8px;border-radius:999px;
+  border:1px solid #b6c2d2;background:#fff;color:#1e293b;cursor:pointer;
+}
+#ux-proto-bar button[aria-pressed="true"]{background:#1e293b;color:#fff;border-color:#1e293b;font-weight:600}
+#ux-proto-bar button.sim-btn{border-color:#0b57d0;color:#0b57d0;background:#f0f6ff}
+#ux-proto-bar button.sim-btn:hover{background:#d3e3fd}
+#ux-proto-bar .hint{margin-left:auto;color:#475569}
+
+/* App Shell: Permanent Top Bar (optimized for Agent right-sidebar / narrow split) */
+#ux-app-shell{flex:1;min-height:0;display:flex;flex-direction:column;position:relative;overflow:hidden}
+#app-topbar{flex-shrink:0;background:var(--cr-bg-surface);border-bottom:1px solid var(--cr-border-subtle);display:flex;flex-direction:column}
+.topbar-upper{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 10px;border-bottom:1px solid #eef1f5;min-height:36px}
+.topbar-left{display:flex;align-items:center;gap:8px;min-width:0}
+.brand-mark{width:22px;height:22px;border-radius:6px;background:var(--cr-primary);color:#fff;display:grid;place-items:center;font-weight:700;font-size:11px;flex-shrink:0}
+.ent-switcher-btn{
+  display:inline-flex;align-items:center;gap:6px;max-width:250px;text-align:left;
+  padding:3px 9px;border-radius:999px;border:1px solid var(--cr-border-subtle);
+  background:var(--cr-bg-tonal);cursor:pointer;transition:border-color .15s,background .15s;min-width:0;
+}
+.ent-switcher-btn:hover{border-color:var(--cr-primary);background:#e7effb}
+.ent-dot{width:7px;height:7px;border-radius:999px;background:var(--cr-green-text);flex-shrink:0}
+.ent-name{font-size:12px;font-weight:600;color:var(--cr-text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ent-region{font-size:10.5px;color:var(--cr-text-muted);white-space:nowrap}
+
+.topbar-utils{display:flex;align-items:center;gap:6px;flex-shrink:0}
+
+nav[data-primary-nav]{
+  display:flex;align-items:center;gap:2px;padding:3px 8px 0;
+  overflow-x:auto;scrollbar-width:none;background:var(--cr-bg-surface);
+}
+nav[data-primary-nav]::-webkit-scrollbar{display:none}
+nav[data-primary-nav] button[data-goto]{
+  position:relative;display:inline-flex;align-items:center;gap:5px;white-space:nowrap;
+  padding:6px 9px 7px;border:0;border-radius:6px 6px 0 0;
+  background:transparent;color:var(--cr-text-secondary);font-size:12px;font-weight:500;cursor:pointer;
+}
+nav[data-primary-nav] button[data-goto]:hover{background:var(--cr-bg-tonal);color:var(--cr-text-primary)}
+nav[data-primary-nav] button[data-goto][aria-current="page"]{color:var(--cr-primary);font-weight:600;background:#f3f7ff}
+nav[data-primary-nav] button[data-goto][aria-current="page"]::after{
+  content:"";position:absolute;left:6px;right:6px;bottom:0;height:2px;border-radius:2px 2px 0 0;background:var(--cr-primary);
+}
+.nav-badge{font-size:10px;font-weight:700;min-width:16px;height:16px;padding:0 4px;border-radius:999px;display:inline-flex;align-items:center;justify-content:center}
+.nav-badge.amber{background:var(--cr-amber-border);color:#1f1f1f}
+.nav-badge.blue{background:var(--cr-primary-tonal);color:var(--cr-primary-on-tonal)}
+
+@media (min-width:1120px){
+  #app-topbar{flex-direction:row;align-items:center;padding:0 12px;gap:12px;min-height:42px}
+  .topbar-upper{border-bottom:0;padding:0;flex:1;order:2}
+  nav[data-primary-nav]{order:1;padding:0;background:transparent}
+  nav[data-primary-nav] button[data-goto]{padding:10px 9px 11px;border-radius:6px}
+}
+kbd{font-size:10.5px;padding:1px 5px;border-radius:4px;border:1px solid var(--cr-border-strong);background:#fff;color:var(--cr-text-secondary)}
+
+/* Iconic Panel Toggle & Compact Icon Buttons */
+.icon-btn{
+  width:28px;height:28px;padding:0;border-radius:6px;flex-shrink:0;
+  border:1px solid var(--cr-border-subtle);background:var(--cr-bg-surface);color:var(--cr-text-secondary);
+  display:inline-grid;place-items:center;cursor:pointer;transition:background .12s,color .12s,border-color .12s;
+}
+.icon-btn:hover{background:var(--cr-bg-tonal);color:var(--cr-text-primary);border-color:var(--cr-border-strong)}
+.icon-btn[aria-pressed="true"]{color:var(--cr-primary);background:#edf4ff;border-color:#a8c7fa}
+.icon-btn .panel-fill{opacity:0;transition:opacity .12s}
+.icon-btn[aria-pressed="true"] .panel-fill{opacity:.9}
+.icon-btn.active-seg{color:var(--cr-primary-on-tonal);background:var(--cr-primary-tonal);border-color:#a8c7fa}
+.icon-btn-sm{width:24px;height:24px;border-radius:5px}
+.icon-btn-pri{background:var(--cr-primary);border-color:var(--cr-primary);color:#fff}
+.icon-btn-pri:hover{background:var(--cr-primary-hover);border-color:var(--cr-primary-hover);color:#fff}
+.icon-btn-done{color:var(--cr-green-text);background:var(--cr-green-bg);border-color:#a8dab5}
+.clause-edit-btn{position:absolute;top:6px;right:6px;background:rgba(255,255,255,.92);border-color:#f2b8b5;color:var(--cr-text-secondary)}
+.clause-edit-btn:hover{background:var(--cr-primary);border-color:var(--cr-primary);color:#fff}
+
+/* Instant custom hover tooltip bubble */
+#ux-tooltip{
+  position:fixed;z-index:140;pointer-events:none;max-width:248px;
+  padding:5px 9px;border-radius:6px;background:#1f1f1f;color:#fff;
+  font-size:11.5px;line-height:1.4;box-shadow:0 4px 14px rgba(0,0,0,.22);
+  opacity:0;transition:opacity .1s ease;
+}
+#ux-tooltip.show{opacity:1}
+
+/* Draggable Splitters */
+.resizer-v{width:6px;flex-shrink:0;cursor:col-resize;position:relative;background:transparent;touch-action:none;user-select:none;z-index:10}
+.resizer-v::after{content:"";position:absolute;top:0;bottom:0;left:2px;width:2px;background:var(--cr-border-subtle);transition:background .12s}
+.resizer-v:hover::after,.resizer-v.dragging::after{background:var(--cr-primary)}
+.drawer-resizer{position:absolute;top:0;left:-3px;bottom:0;width:7px;cursor:col-resize;z-index:8;touch-action:none}
+.drawer-resizer::after{content:"";position:absolute;top:0;bottom:0;left:3px;width:2px;background:transparent;transition:background .12s}
+.drawer-resizer:hover::after,.drawer-resizer.dragging::after{background:var(--cr-primary)}
+
+/* Main Surface */
+main{flex:1;min-width:0;min-height:0;overflow-y:auto;display:flex;flex-direction:column}
+[data-state-view="populated"]{flex:1;min-height:0;display:flex;flex-direction:column}
+.page-wrap{padding:12px 14px 24px;max-width:1180px;width:100%;margin:0 auto}
+.page-wrap.full-bleed{padding:0;max-width:none;flex:1;min-height:0;height:100%;display:flex;flex-direction:column}
+
+/* Controls & Buttons */
+button{font:inherit;color:inherit}
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:5px;
+  padding:6px 11px;border-radius:7px;border:1px solid var(--cr-border-strong);
+  background:var(--cr-bg-surface);color:var(--cr-text-primary);
+  font-size:12px;font-weight:500;cursor:pointer;white-space:nowrap;
+  transition:background .12s,border-color .12s;
+}
+.btn:hover{background:var(--cr-bg-tonal)}
+.btn-sm{padding:4px 8px;font-size:11.5px;border-radius:6px}
+.btn-primary,button[data-tier="P0"]{background:var(--cr-primary);border-color:var(--cr-primary);color:#fff;font-weight:600}
+.btn-primary:hover,button[data-tier="P0"]:hover{background:var(--cr-primary-hover);border-color:var(--cr-primary-hover)}
+.btn-tonal{background:var(--cr-primary-tonal);border-color:transparent;color:var(--cr-primary-on-tonal);font-weight:600}
+.btn-tonal:hover{background:#c2d7fb}
+.btn-danger{background:var(--cr-danger-bg);border-color:#f2b8b5;color:var(--cr-danger-text);font-weight:600}
+.btn-danger:hover{background:#f9d6d3}
+.btn-ghost{background:transparent;border-color:transparent;color:var(--cr-text-secondary)}
+.btn-ghost:hover{background:var(--cr-bg-tonal);color:var(--cr-text-primary)}
+.btn.active-seg{background:var(--cr-primary-tonal);border-color:#a8c7fa;color:var(--cr-primary-on-tonal);font-weight:600}
+
+input[type="text"],input[type="search"],select,textarea{
+  font:inherit;color:var(--cr-text-primary);background:var(--cr-bg-surface);
+  border:1px solid var(--cr-border-strong);border-radius:7px;padding:6px 9px;
+}
+input:focus,select:focus,textarea:focus{outline:2px solid var(--cr-primary);outline-offset:-1px}
+.pill-search{background:var(--cr-bg-tonal)!important;border-color:transparent!important;border-radius:999px!important;padding:5px 12px!important}
+.pill-search:focus{background:#fff!important;border-color:var(--cr-primary)!important}
+
+/* Badges & Cards */
+.card{background:var(--cr-bg-surface);border:1px solid var(--cr-border-subtle);border-radius:10px;padding:12px 14px}
+.badge{display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:600;line-height:1.5;white-space:nowrap}
+.badge.green{background:var(--cr-green-bg);color:var(--cr-green-text)}
+.badge.amber{background:var(--cr-amber-bg);color:var(--cr-amber-text);border:1px solid var(--cr-amber-border)}
+.badge.red{background:var(--cr-danger-bg);color:var(--cr-danger-text)}
+.badge.muted{background:var(--cr-superseded-bg);color:var(--cr-superseded-text)}
+.badge.blue{background:var(--cr-primary-tonal);color:var(--cr-primary-on-tonal)}
+.badge.purple{background:var(--cr-purple-bg);color:var(--cr-purple-text)}
+.badge.teal{background:var(--cr-teal-bg);color:var(--cr-teal-text)}
+.strike{text-decoration:line-through;color:var(--cr-superseded-text)}
+
+.place-header{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:10px;margin-bottom:12px}
+.place-header h1{margin:0;font-size:15.5px;line-height:1.3;font-weight:700}
+.place-sub{margin:2px 0 0;font-size:11.5px;color:var(--cr-text-muted)}
+
+/* Segmented Tabs */
+.seg-bar{display:inline-flex;gap:3px;padding:3px;border-radius:8px;background:var(--cr-bg-tonal);margin-bottom:10px}
+.seg-btn{border:0;border-radius:6px;padding:5px 10px;font-size:12px;font-weight:500;background:transparent;color:var(--cr-text-secondary);cursor:pointer;display:inline-flex;align-items:center;gap:5px}
+.seg-btn[aria-pressed="true"]{background:var(--cr-bg-surface);color:var(--cr-primary);font-weight:600;box-shadow:0 1px 2px rgba(15,23,42,.08)}
+
+/* Channels Hub (dsh-regpulse) */
+.chip-row{display:flex;gap:5px;overflow-x:auto;padding-bottom:2px;scrollbar-width:none;margin-bottom:8px}
+.chip-row::-webkit-scrollbar{display:none}
+.feed-card{background:var(--cr-bg-surface);border:1px solid var(--cr-border-subtle);border-radius:9px;padding:10px 12px;margin-bottom:8px;display:flex;flex-direction:column;gap:6px}
+.feed-card:hover{border-color:#b8cdf3}
+.src-group{background:var(--cr-bg-surface);border:1px solid var(--cr-border-subtle);border-radius:9px;margin-bottom:8px;overflow:hidden}
+.src-group-head{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 12px;border:0;background:var(--cr-bg-shell);cursor:pointer;text-align:left;font-weight:600;font-size:12.5px}
+.src-group-head:hover{background:var(--cr-bg-tonal)}
+.src-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-top:1px solid var(--cr-border-subtle)}
+.src-row:hover{background:#f7faff}
+
+/* Ingest 3-Step Pipeline */
+.stepper{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-bottom:12px}
+.step-btn{
+  display:flex;align-items:center;justify-content:center;gap:6px;padding:7px 8px;border-radius:8px;
+  border:1px solid var(--cr-border-subtle);background:var(--cr-bg-surface);cursor:pointer;
+  font-size:12px;font-weight:500;color:var(--cr-text-secondary);
+}
+.step-btn[aria-current="step"]{border-color:var(--cr-primary);background:var(--cr-primary-tonal);color:var(--cr-primary-on-tonal);font-weight:600}
+.dropzone{
+  border:1.5px dashed var(--cr-border-strong);border-radius:10px;padding:16px;text-align:center;
+  background:var(--cr-bg-shell);display:flex;flex-direction:column;align-items:center;gap:8px;
+}
+.dropzone:hover{border-color:var(--cr-primary);background:#f3f7ff}
+.file-chip{
+  display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border-radius:7px;
+  border:1px solid var(--cr-border-subtle);background:var(--cr-bg-surface);font-size:11.5px;
+}
+.meta-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:10px}
+.ing-split-flex{display:flex;align-items:stretch;min-width:0}
+.ing-pane{background:var(--cr-bg-surface);border:1px solid var(--cr-border-subtle);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:9px;min-width:0}
+#ing-left-pane{flex:1;min-width:180px}
+#ing-right-pane{width:330px;flex-shrink:0}
+.ocr-queue-strip{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
+.ocr-chip{text-align:left;padding:7px 10px;border-radius:8px;border:1px solid var(--cr-border-subtle);background:var(--cr-bg-surface);cursor:pointer;min-width:180px;flex:1}
+.ocr-chip:hover{border-color:var(--cr-primary)}
+.ocr-chip[aria-pressed="true"]{border-color:var(--cr-primary);background:#edf4ff}
+.amber-banner{background:var(--cr-amber-bg);border:1px solid var(--cr-amber-border);color:var(--cr-amber-text);border-radius:9px;padding:8px 11px;margin-bottom:10px;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;font-size:12px}
+.overlay-box{padding:7px 9px;border-radius:6px;font-size:12px;border-left:3px solid}
+.overlay-box.high{background:var(--cr-green-bg);border-color:var(--cr-green-text)}
+.overlay-box.mid{background:var(--cr-amber-bg);border-color:var(--cr-amber-border)}
+.overlay-box.low{background:var(--cr-danger-bg);border-color:var(--cr-danger-text)}
+
+/* Docs Triage & Rows */
+.triage-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:10px}
+.triage-card{
+  text-align:left;padding:8px 10px;border-radius:8px;border:1px solid var(--cr-border-subtle);
+  background:var(--cr-bg-surface);cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;
+}
+.triage-card:hover{border-color:var(--cr-primary);background:#f7faff}
+.triage-card[aria-pressed="true"]{border-color:var(--cr-primary);background:var(--cr-primary-tonal)}
+.triage-label{font-size:11.5px;color:var(--cr-text-secondary);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.triage-num{font-size:16px;font-weight:700;color:var(--cr-text-primary);flex-shrink:0}
+.filter-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:10px}
+.filter-bar input[type="search"]{flex:1;min-width:160px}
+.doc-list{background:var(--cr-bg-surface);border:1px solid var(--cr-border-subtle);border-radius:10px;overflow:hidden}
+.doc-row{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:52px;padding:8px 12px;border-bottom:1px solid var(--cr-border-subtle)}
+.doc-row:last-child{border-bottom:0}
+.doc-row:hover{background:#f7faff}
+.doc-row.selected{background:#edf4ff}
+.doc-main{min-width:0;flex:1}
+.doc-line1{display:flex;align-items:center;flex-wrap:wrap;gap:6px;font-size:13px;font-weight:600}
+.doc-line2{font-size:11.5px;color:var(--cr-text-muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* Reader Place */
+.bc-banner{background:var(--cr-primary-tonal);color:var(--cr-primary-on-tonal);padding:5px 12px;border-bottom:1px solid #a8c7fa;display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px}
+.reader-toolbar{min-height:38px;padding:5px 8px;background:var(--cr-bg-surface);border-bottom:1px solid var(--cr-border-subtle);display:flex;flex-wrap:wrap;align-items:center;gap:5px}
+.reader-uri-form{display:flex;align-items:center;gap:4px;flex:1;min-width:130px}
+.reader-uri-form input{flex:1;min-width:90px;font-size:11.5px;padding:4px 10px!important}
+.reader-body{flex:1;min-height:0;display:flex;background:var(--cr-bg-stage);position:relative;overflow:hidden}
+.reader-stage-col{flex:1;min-width:0;display:flex;flex-direction:column;overflow:hidden}
+.pdf-viewport{flex:1;overflow:auto;padding:14px;display:flex;flex-direction:column;align-items:center;gap:14px}
+.pdf-page-slot{position:relative;flex-shrink:0;transition:width .15s ease,height .15s ease}
+.pdf-sheet{
+  width:640px;background:#fff;border:1px solid var(--cr-border-strong);border-radius:4px;
+  box-shadow:0 2px 10px rgba(15,23,42,.08);padding:26px 32px 30px 46px;position:relative;
+  transform-origin:top left;transition:transform .15s ease;
+}
+.pdf-header-line{display:flex;justify-content:space-between;font-size:11px;color:var(--cr-text-muted);border-bottom:1px solid var(--cr-border-subtle);padding-bottom:6px;margin-bottom:14px}
+.pdf-clause-block{position:relative;padding:8px 34px 8px 10px;border-radius:6px;margin-bottom:12px;border:1px solid transparent}
+.pdf-clause-block.active-clause{background:#fff8f7;border-color:#f5c2be}
+.pdf-clause-block.mandatory strong{color:#111}
+.pdf-red-arrow{position:absolute;left:-38px;top:11px;width:24px;height:12px}
+.pdf-sibling-arrow{position:absolute;left:-38px;top:11px;width:24px;height:12px;opacity:.35}
+.crop-overlay-box{position:absolute;border:2px dashed var(--cr-primary);background:rgba(11,87,208,.08);border-radius:4px;pointer-events:none}
+.crop-overlay-tag{position:absolute;top:-20px;left:0;background:var(--cr-primary);color:#fff;font-size:10px;padding:1px 6px;border-radius:3px;white-space:nowrap}
+.pdf-bottom-bar{height:34px;padding:0 10px;background:var(--cr-bg-surface);border-top:1px solid var(--cr-border-subtle);display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px}
+.reader-side-pane{width:280px;flex-shrink:0;background:var(--cr-bg-surface);padding:10px 10px 12px;overflow-y:auto;display:flex;flex-direction:column;gap:8px}
+.side-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;padding:3px;border-radius:8px;background:var(--cr-bg-tonal);position:sticky;top:0;z-index:5}
+.side-tab-btn{border:0;border-radius:6px;padding:5px 8px;font-size:12px;font-weight:500;background:transparent;color:var(--cr-text-secondary);cursor:pointer}
+.side-tab-btn[aria-pressed="true"]{background:var(--cr-bg-surface);color:var(--cr-primary);font-weight:600;box-shadow:0 1px 2px rgba(15,23,42,.08)}
+.toc-meta-bar{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.toc-tree{display:flex;flex-direction:column;gap:2px}
+.toc-row{display:flex;align-items:center;gap:4px;border-radius:6px;border-left:2px solid transparent;padding-right:4px}
+.toc-row:hover{background:var(--cr-bg-tonal)}
+.toc-row.active{background:#fff4f3;border-left-color:var(--cr-red-arrow)}
+.toc-toggle-btn{width:18px;height:20px;padding:0;border:0;background:transparent;color:var(--cr-text-muted);cursor:pointer;font-size:10px;flex-shrink:0;display:grid;place-items:center;border-radius:4px}
+.toc-leaf-spacer{width:18px;height:20px;flex-shrink:0}
+.toc-jump-btn{flex:1;min-width:0;display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 4px;border:0;background:transparent;text-align:left;cursor:pointer;font-size:12px;color:var(--cr-text-primary)}
+.toc-row.lvl-1 .toc-jump-btn{font-weight:600}
+.toc-row.active .toc-jump-btn{color:var(--cr-red-arrow);font-weight:600}
+.toc-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.toc-code{color:var(--cr-primary);margin-right:4px;font-size:11.5px}
+.toc-row.active .toc-code{color:var(--cr-red-arrow)}
+.toc-right{display:inline-flex;align-items:center;gap:4px;flex-shrink:0}
+.toc-mand{font-size:9.5px;font-weight:700;padding:0 4px;border-radius:3px;background:var(--cr-danger-bg);color:var(--cr-danger-text)}
+.toc-page{font-size:10.5px;color:var(--cr-text-muted)}
+.fig-thumb-btn{width:100%;padding:8px;border-radius:8px;border:1px solid var(--cr-border-subtle);background:var(--cr-bg-shell);cursor:pointer;text-align:left;display:flex;flex-direction:column;gap:6px}
+.fig-thumb-btn:hover{border-color:var(--cr-primary);background:#f3f7ff}
+.bbox-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.bbox-grid input{width:100%;padding:4px 6px;font-size:11.5px;text-align:center}
+
+/* Notes & Backup */
+.note-card{background:var(--cr-bg-surface);border:1px solid var(--cr-border-subtle);border-radius:10px;padding:12px 14px;margin-bottom:9px}
+.note-card.alert{border-color:var(--cr-amber-border);background:#fffdf6}
+.note-alert-strip{background:var(--cr-amber-bg);border:1px solid var(--cr-amber-border);color:var(--cr-amber-text);border-radius:7px;padding:7px 10px;margin-bottom:9px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:12px}
+.scope-choice{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:10px 0}
+.scope-opt{text-align:left;padding:11px;border-radius:9px;border:1px solid var(--cr-border-subtle);background:var(--cr-bg-shell);cursor:pointer;display:flex;flex-direction:column;gap:4px}
+.scope-opt[aria-pressed="true"]{border-color:var(--cr-primary);background:var(--cr-primary-tonal)}
+
+/* Non-blocking Resizable Right Drawers */
+aside[data-drawer]{
+  position:fixed;top:0;right:0;bottom:0;width:360px;max-width:94vw;z-index:60;
+  background:var(--cr-bg-surface);border-left:1px solid var(--cr-border-strong);
+  box-shadow:-6px 0 24px rgba(15,23,42,.14);display:flex;flex-direction:column;
+}
+.drawer-head{padding:11px 14px;border-bottom:1px solid var(--cr-border-subtle);display:flex;align-items:center;justify-content:space-between;gap:8px}
+.drawer-head h2{margin:0;font-size:14px;font-weight:700}
+.drawer-body{flex:1;overflow-y:auto;padding:12px 14px;display:flex;flex-direction:column;gap:10px}
+.field{display:flex;flex-direction:column;gap:4px}
+.field label{font-size:11.5px;font-weight:600;color:var(--cr-text-secondary)}
+.kv-grid{display:grid;grid-template-columns:88px 1fr;gap:6px 10px;font-size:12px;background:var(--cr-bg-shell);padding:10px;border-radius:8px;border:1px solid var(--cr-border-subtle)}
+.kv-k{color:var(--cr-text-muted)}
+
+/* Single-Layer Modals */
+dialog[data-modal]{
+  border:1px solid var(--cr-border-strong);border-radius:12px;padding:0;
+  width:460px;max-width:94vw;box-shadow:0 16px 40px rgba(15,23,42,.22);
+  color:var(--cr-text-primary);background:var(--cr-bg-surface);
+}
+dialog[data-modal="figure-lightbox"]{width:760px;max-width:95vw}
+dialog::backdrop{background:rgba(15,23,42,.42)}
+.modal-head{padding:11px 14px;border-bottom:1px solid var(--cr-border-subtle);display:flex;align-items:center;justify-content:space-between}
+.modal-body{padding:14px;display:flex;flex-direction:column;gap:10px}
+.modal-foot{padding:10px 14px;border-top:1px solid var(--cr-border-subtle);display:flex;justify-content:flex-end;gap:8px;background:var(--cr-bg-shell)}
+.cmd-item{width:100%;text-align:left;padding:7px 10px;border-radius:7px;border:1px solid transparent;background:transparent;cursor:pointer;display:flex;justify-content:space-between;align-items:center}
+.cmd-item:hover{background:var(--cr-bg-tonal);border-color:var(--cr-border-subtle)}
+
+/* Toast & States */
+#ux-toast{
+  position:fixed;right:16px;bottom:16px;z-index:110;background:#1f1f1f;color:#fff;
+  padding:8px 13px;border-radius:8px;display:flex;align-items:center;gap:10px;
+  box-shadow:0 6px 20px rgba(0,0,0,.22);font-size:12px;
+}
+#ux-toast button{background:#3c4043;color:#fff;border:1px solid #5f6368;padding:3px 9px;border-radius:5px;font-size:11.5px;cursor:pointer}
+.state-card{max-width:540px;margin:40px auto;text-align:center;padding:24px}
+.state-card.err{border-color:#f2b8b5;background:var(--cr-danger-bg);color:var(--cr-danger-text)}
+pre#ux-contract-preview{background:#0f172a;color:#e2e8f0;padding:14px;border-radius:8px;overflow:auto;max-height:70vh;font-size:11.5px;line-height:1.5;text-align:left}
+
+/* Responsive narrow Agent side-pane optimizations */
+@media (max-width:680px){
+  .ent-region{display:none}
+  .meta-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .scope-choice{grid-template-columns:1fr}
+  .pdf-viewport{padding:10px}
+}
+@media (max-width:520px){
+  .triage-grid,.meta-grid{grid-template-columns:1fr}
+  .ing-split-flex{flex-direction:column;gap:10px}
+  #ing-resizer{display:none}
+  #ing-right-pane{width:100%!important}
+}
+</style>
+</head>
+<body>
+
+<aside id="ux-proto-bar" aria-label="原型检视栏">
+  <strong>原型检视栏:</strong>
+  <button type="button" data-set-state="populated" aria-pressed="true">正常态</button>
+  <button type="button" data-set-state="empty" aria-pressed="false">空态</button>
+  <button type="button" data-set-state="error" aria-pressed="false">异常态</button>
+  <button type="button" data-set-state="contract" aria-pressed="false">移交契约</button>
+  <span class="sep" aria-hidden="true"></span>
+  <button type="button" class="sim-btn" data-action="sim-agent-deeplink" data-tier="P2" data-tip="模拟在 Agent 聊天框点击 Markdown 蓝字引用，单实例无刷新跳转至原件红箭头">模拟 Agent 蓝字跳转</button>
+  <button type="button" class="sim-btn" data-action="sim-tombstone-deeplink" data-tier="P2" data-tip="模拟点击已被手动删除文档的历史引用，验证墓碑安全降级">模拟已删墓碑跳转</button>
+  <span class="hint"><kbd>Ctrl+K</kbd> 命令 · <kbd>Esc</kbd> 收起抽屉</span>
+</aside>
+
+<div id="ux-app-shell">
+  <header id="app-topbar">
+    <div class="topbar-upper">
+      <div class="topbar-left">
+        <div class="brand-mark" data-tip="ComplianceRAG 本地合规知识引擎" aria-hidden="true">CR</div>
+        <button type="button" class="ent-switcher-btn" data-open-drawer="enterprise-drawer" data-tier="P1" data-tip="切换或新建当前激活受审企业，Agent 将自动对齐该厂省市区县与家规">
+          <span class="ent-dot" id="nav-ent-dot" aria-hidden="true"></span>
+          <span class="ent-name" id="nav-ent-name">华东智造化工有限公司</span>
+          <span class="ent-region mono" id="nav-ent-region">CN-JS-SZ</span>
+        </button>
+      </div>
+      <div class="topbar-utils">
+        <button type="button" class="icon-btn" data-open-modal="cmd-palette" data-tier="P2" data-tip="打开命令面板 (Ctrl+K)" aria-label="打开命令面板">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="4.6" stroke="currentColor" stroke-width="1.4"/><line x1="10.5" y1="10.5" x2="14" y2="14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Primary Nav: strictly 6 items (<= 7) ordered by upstream -> downstream workflow -->
+    <nav data-primary-nav aria-label="主导航">
+      <button type="button" data-goto="channels">
+        <span>渠道库</span>
+        <span class="nav-badge blue tabular" id="nav-ch-badge">4</span>
+      </button>
+      <button type="button" data-goto="ingest">
+        <span>入库</span>
+        <span class="nav-badge amber tabular" id="nav-ing-badge">3</span>
+      </button>
+      <button type="button" data-goto="docs" aria-current="page">
+        <span>文档库</span>
+        <span class="mono" style="font-size:10.5px;color:var(--cr-text-muted)" id="nav-docs-count">6</span>
+      </button>
+      <button type="button" data-goto="reader">
+        <span>阅读器</span>
+      </button>
+      <button type="button" data-goto="notes">
+        <span>笔记</span>
+        <span class="nav-badge amber tabular" id="nav-notes-badge">1</span>
+      </button>
+      <button type="button" data-goto="backup">
+        <span>备份</span>
+      </button>
+    </nav>
+  </header>
+
+  <main>
+    <!-- Empty State -->
+    <div data-state-view="empty" class="page-wrap" hidden>
+      <div class="card state-card">
+        <span class="badge blue" style="margin-bottom:10px">kb_store.db 已就绪</span>
+        <h2 style="margin:0 0 6px;font-size:15.5px">永久知识库尚未导入法规或企业制度</h2>
+        <p style="color:var(--cr-text-secondary);margin:0 0 16px">前往「入库」上传本地文件/文件夹，或从「渠道库」拉取官方新规并完成入库前 OCR 原件校验。</p>
+        <div style="display:flex;justify-content:center;gap:8px">
+          <button type="button" class="btn" data-goto="channels" data-tier="P1">浏览渠道库</button>
+          <button type="button" class="btn btn-primary" data-action="empty-start-ingest" data-tier="P1">+ 前往入库</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Error State -->
+    <div data-state-view="error" class="page-wrap" hidden>
+      <div class="card state-card err">
+        <h2 style="margin:0 0 6px;font-size:15.5px">无法连接本地服务 (127.0.0.1:18765)</h2>
+        <p style="margin:0 0 16px">本地 <code>compliancerag-server</code> 或 <code>regpulse</code> 渠道服务暂未响应。您当前的入库草稿与校验进度已保留。</p>
+        <button type="button" class="btn btn-primary" data-action="retry-load" data-tier="P1">重试连接</button>
+      </div>
+    </div>
+
+    <!-- Contract State -->
+    <div data-state-view="contract" class="page-wrap" hidden>
+      <div class="place-header">
+        <div>
+          <h1>冻结交互与全栈移交契约 (<span class="mono">#ux-handoff-contract</span>)</h1>
+          <p class="place-sub">含 24 既有端点 + RFC-C08/C09/C10(入库前校验闸门)/C11(dsh-regpulse 渠道库融合)</p>
+        </div>
+        <button type="button" class="btn" data-set-state="populated">返回原型</button>
+      </div>
+      <pre id="ux-contract-preview"></pre>
+    </div>
+
+    <!-- Populated State -->
+    <div data-state-view="populated">
+
+      <!-- PLACE 1: CHANNELS HUB (dsh-regpulse) -->
+      <section data-place="channels" class="page-wrap" aria-labelledby="h-channels" hidden>
+        <div class="place-header">
+          <div>
+            <h1 id="h-channels">官方渠道库</h1>
+            <p class="place-sub" id="ch-subtitle">法标溯源 (dsh-regpulse) · 412 源头 (问答API 28路) · 已巡检 386</p>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px">
+            <button type="button" class="icon-btn" data-open-drawer="channel-ops-drawer" data-tier="P2" data-tip="运维抽屉：抓取队列、反爬 WAF 配置与正负过滤规则" aria-label="渠道运维设置">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 4.5h7M12 4.5h1.5M2.5 8h2.5M7.5 8h6M2.5 11.5h8.5M13.5 11.5h0" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="10.7" cy="4.5" r="1.4" stroke="currentColor" stroke-width="1.3"/><circle cx="6.2" cy="8" r="1.4" stroke="currentColor" stroke-width="1.3"/><circle cx="12.2" cy="11.5" r="1.4" stroke="currentColor" stroke-width="1.3"/></svg>
+            </button>
+            <button type="button" class="btn btn-sm" data-open-drawer="channel-add-drawer" data-tier="P1" data-tip="新增自定义市级/园区官方监管网站源头">+ 源头</button>
+            <button type="button" class="btn btn-sm" data-action="ch-quick-fetch" data-tier="P0" data-tip="对已挂载官方渠道执行增量抓取并刷新新规动态">立即抓取</button>
+          </div>
+        </div>
+
+        <div class="seg-bar" role="group" aria-label="渠道库子视图">
+          <button type="button" class="seg-btn" id="btn-ch-feed" data-action="ch-tab-feed" data-tier="P1" aria-pressed="true">新规动态 <span class="mono" id="ch-cnt-feed">5</span></button>
+          <button type="button" class="seg-btn" id="btn-ch-reg" data-action="ch-tab-registry" data-tier="P1" aria-pressed="false">法标台账 <span class="mono" id="ch-cnt-reg">5</span></button>
+          <button type="button" class="seg-btn" id="btn-ch-src" data-action="ch-tab-sources" data-tier="P1" aria-pressed="false">官方源头 <span class="mono" id="ch-cnt-src">10</span></button>
+        </div>
+
+        <!-- Sub-view 1: Feed -->
+        <div id="ch-view-feed">
+          <div class="chip-row" id="ch-verdict-chips" role="group" aria-label="动态分类筛选"></div>
+          <div class="filter-bar">
+            <input type="search" id="ch-feed-search" class="pill-search" placeholder="搜索新规标题、文号或发布部门..." aria-label="搜索新规动态">
+          </div>
+          <div id="ch-feed-list"></div>
+        </div>
+
+        <!-- Sub-view 2: Registry -->
+        <div id="ch-view-registry" hidden>
+          <div class="filter-bar">
+            <select id="ch-reg-hierarchy" aria-label="效力层级筛选">
+              <option value="">全部层级</option>
+              <option value="国家标准">国家标准</option>
+              <option value="行业标准">行业标准</option>
+              <option value="地方标准">地方标准</option>
+              <option value="特种设备规范">特种设备规范</option>
+            </select>
+            <select id="ch-reg-status" aria-label="时效状态筛选">
+              <option value="">全部时效</option>
+              <option value="现行有效">现行有效</option>
+              <option value="即将实施">即将实施</option>
+              <option value="已修订">已修订</option>
+            </select>
+            <button type="button" class="btn btn-sm" id="btn-ch-reg-missing" data-action="ch-reg-only-missing" data-tier="P1" data-tip="仅看本地知识库尚未导入的法规标准">仅未入库</button>
+          </div>
+          <div class="doc-list" id="ch-reg-list"></div>
+        </div>
+
+        <!-- Sub-view 3: Sources 3-Tier Taxonomy Tree -->
+        <div id="ch-view-sources" hidden>
+          <div class="filter-bar">
+            <div style="display:flex;gap:4px;flex-wrap:wrap" id="ch-src-level-bar" role="group" aria-label="行政级别筛选"></div>
+            <select id="ch-src-status" aria-label="巡检状态筛选" style="margin-left:auto">
+              <option value="">全部状态</option>
+              <option value="mounted">已挂载</option>
+              <option value="has_qa">含问答API</option>
+              <option value="blocked">WAF拦截</option>
+            </select>
+          </div>
+          <div id="ch-src-tree"></div>
+        </div>
+      </section>
+
+      <!-- PLACE 2: INGEST WORKBENCH (3-Step Pipeline + Pre-Ingest OCR Verification Gate) -->
+      <section data-place="ingest" class="page-wrap" aria-labelledby="h-ingest" hidden>
+        <div class="place-header">
+          <div>
+            <h1 id="h-ingest">入库工作台</h1>
+            <p class="place-sub">多方式上传 → 入库前 OCR 与原件 1:1 校验闸门 → 确认无误后写入永久库</p>
+          </div>
+          <button type="button" class="btn" id="btn-ing-primary" data-action="ing-primary-next" data-tier="P0" data-tip="解析已选文件并进入入库前 OCR 原件 1:1 校验闸门">解析校验 →</button>
+        </div>
+
+        <div class="stepper" role="tablist" aria-label="入库流水线步骤">
+          <button type="button" class="step-btn" id="step-btn-1" data-action="ing-step-1" data-tier="P1" aria-current="step">① 导入与配置</button>
+          <button type="button" class="step-btn" id="step-btn-2" data-action="ing-step-2" data-tier="P1">② OCR 校验闸门 <span class="nav-badge amber tabular" id="ing-step2-badge">3</span></button>
+          <button type="button" class="step-btn" id="step-btn-3" data-action="ing-step-3" data-tier="P1">③ 入库回执</button>
+        </div>
+
+        <!-- STEP 1: Multi-source Upload & Complete 6-Field Metadata -->
+        <div id="ing-view-1">
+          <div class="amber-banner" id="ing-replace-banner" hidden>
+            <span id="ing-replace-text">换版替旧模式</span>
+            <button type="button" class="icon-btn icon-btn-sm" data-action="ingest-clear-replace" data-tier="P2" data-tip="取消换版替旧，改为普通新增" aria-label="取消替旧">×</button>
+          </div>
+
+          <div class="card" style="margin-bottom:10px">
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
+              <div class="seg-bar" style="margin:0" role="group" aria-label="上传来源方式">
+                <button type="button" class="seg-btn" id="btn-isrc-files" data-action="ing-src-files" data-tier="P1" aria-pressed="true" data-tip="拖拽或选择本地多个 PDF / Word / Excel 文件">本地文件</button>
+                <button type="button" class="seg-btn" id="btn-isrc-folder" data-action="ing-src-folder" data-tier="P1" aria-pressed="false" data-tip="选择本地多级文件夹批量递归扫描（支持万级目录）">多级文件夹</button>
+                <button type="button" class="seg-btn" id="btn-isrc-paths" data-action="ing-src-paths" data-tier="P1" aria-pressed="false" data-tip="粘贴多行本机绝对路径（适配无弹窗宿主或批量脚本）">粘贴路径</button>
+                <button type="button" class="seg-btn" id="btn-isrc-channel" data-action="ing-src-channel" data-tier="P1" aria-pressed="false" data-tip="接收从「渠道库」一键推送来的官方新规文档">渠道推送 <span class="mono" id="ing-push-cnt">1</span></button>
+              </div>
+              <div style="display:flex;gap:4px" role="group" aria-label="入库前校验策略">
+                <button type="button" class="btn btn-sm active-seg" id="btn-pol-smart" data-action="ing-policy-smart" data-tier="P1" data-tip="高置信页自动放行，疑似漏字/印章遮挡/误切图页强制拦截在步骤②修完才写库">智能闸门</button>
+                <button type="button" class="btn btn-sm" id="btn-pol-strict" data-action="ing-policy-strict" data-tier="P1" data-tip="所有页面全部停在步骤②逐页 1:1 人工确认后才写入永久库（适合核心强标/家规）">逐页精校</button>
+              </div>
+            </div>
+
+            <!-- Source 1: Local Multi-file Drag/Pick -->
+            <div id="isrc-panel-files">
+              <div class="dropzone" id="ing-dropzone">
+                <div style="font-size:12.5px;font-weight:600">拖拽 PDF / Word / Excel / 扫描件至此，或点击选择本地文件</div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center">
+                  <label class="btn btn-sm btn-tonal" style="cursor:pointer" data-tip="打开系统文件选择器选择真实本地文件">选择本机文件<input type="file" id="ing-real-files" multiple accept=".pdf,.doc,.docx,.xls,.xlsx,.png,.jpg" hidden></label>
+                  <button type="button" class="btn btn-sm" data-action="ing-pick-files" data-tier="P1" data-tip="快速填充 2 份示例标准文件体验完整校验流程">+ 添加示例文件</button>
+                </div>
+              </div>
+              <div id="ing-file-chips" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px"></div>
+            </div>
+
+            <!-- Source 2: Recursive Folder Picker -->
+            <div id="isrc-panel-folder" hidden>
+              <div class="dropzone">
+                <div style="font-size:12.5px;font-weight:600">选择本地多级标准文件夹（自动递归扫描子目录，支持万级文档）</div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center">
+                  <label class="btn btn-sm btn-tonal" style="cursor:pointer" data-tip="通过浏览器选择本地目录">浏览器选目录<input type="file" id="ing-real-folder" webkitdirectory hidden></label>
+                  <button type="button" class="btn btn-sm" data-action="ing-pick-folder" data-tier="P1" data-tip="调用本机服务原生目录对话框 (POST /api/v1/host/pick-paths)">本机目录选择</button>
+                </div>
+                <div class="mono" style="font-size:11.5px;color:var(--cr-text-secondary)" id="ing-folder-summary">尚未选择目录</div>
+              </div>
+            </div>
+
+            <!-- Source 3: Multi-line Absolute Paths -->
+            <div id="isrc-panel-paths" hidden>
+              <div class="field">
+                <label for="ing-paths">本地文件夹或文件绝对路径（每行一条，支持万级目录与批量粘贴）</label>
+                <textarea id="ing-paths" class="mono" rows="4" placeholder="D:\标准库\GB&#10;D:\企业制度\华东智造\动火安全管理规定.pdf">D:\EHS-Standards\2026-Batch\AQ3009-2007_防爆安全规范.pdf
+D:\EHS-Standards\2026-Batch\甲苯_16项SDS.pdf</textarea>
+              </div>
+            </div>
+
+            <!-- Source 4: Pushed from Channels Hub -->
+            <div id="isrc-panel-channel" hidden>
+              <div id="ing-channel-queue"></div>
+            </div>
+
+            <!-- Complete 6-Field Metadata Grid -->
+            <div class="meta-grid">
+              <div class="field">
+                <label for="ing-role">文档角色</label>
+                <select id="ing-role">
+                  <option value="EXTERNAL_NORM">外部法规标准</option>
+                  <option value="CORP_ACTIVE_RULE">本企业现行制度（必选企业）</option>
+                  <option value="HISTORICAL_ARCHIVE">历史存档方案/案例</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="ing-ent" id="ing-ent-label">归属企业（可选）</label>
+                <select id="ing-ent"></select>
+              </div>
+              <div class="field">
+                <label for="ing-adapter">体裁适配器</label>
+                <select id="ing-adapter">
+                  <option value="AUTO">自动识别</option>
+                  <option value="NAT_STANDARD">国标/行标规范</option>
+                  <option value="STATUTE_LAW">法律法规</option>
+                  <option value="SDS_16SEC">16项化学品 SDS</option>
+                  <option value="GENERIC_FALLBACK">通用制度文本</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="ing-tier">效力层级</label>
+                <select id="ing-tier">
+                  <option value="STATUTE_MANDATORY">法定强制</option>
+                  <option value="CORP_BINDING">企业约束</option>
+                  <option value="TECH_RECOMMENDED">技术推荐</option>
+                  <option value="PRACTICE_REFERENCE">实践参考</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="ing-region">适用属地</label>
+                <input type="text" id="ing-region" class="mono" value="CN" placeholder="CN / CN-JS-SZ">
+              </div>
+              <div class="field">
+                <label for="ing-lang">语言</label>
+                <select id="ing-lang">
+                  <option value="auto">自动</option>
+                  <option value="zh">中文</option>
+                  <option value="en">英文</option>
+                </select>
+              </div>
+            </div>
+
+            <details style="margin-top:10px;border-top:1px solid var(--cr-border-subtle);padding-top:8px">
+              <summary style="cursor:pointer;font-size:11.5px;color:var(--cr-text-muted)">查询历史入库任务进度 (job_id)</summary>
+              <form data-action="ing-lookup-job" style="display:flex;gap:6px;margin-top:6px;max-width:380px">
+                <input type="text" id="ing-job-id-input" class="mono" placeholder="输入 job_id (如 JOB-2046)" style="flex:1">
+                <button type="submit" class="btn btn-sm" data-tier="P1">查询</button>
+              </form>
+              <div id="ing-job-lookup-res" class="mono" style="font-size:11.5px;color:var(--cr-text-secondary);margin-top:6px" hidden></div>
+            </details>
+          </div>
+        </div>
+
+        <!-- STEP 2: Pre-Ingest OCR vs Original 1:1 Verification Gate -->
+        <div id="ing-view-2" hidden>
+          <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <span class="badge blue" id="ing-gate-summary">共 42 页 · 自动通过 39 页 · 待核验 3 处</span>
+              <button type="button" class="btn btn-sm active-seg" id="btn-ing-gfilter" data-action="ing-gate-filter" data-tier="P1" data-tip="切换仅看待核验差异项 / 查看本批全部项">仅待核验</button>
+              <button type="button" class="btn btn-sm" id="btn-ing-diffmode" data-action="ing-diff-mode" data-tier="P1" data-tip="切换左原件并排对照 / 文字叠图透视比对">叠图比对</button>
+            </div>
+            <button type="button" class="icon-btn" id="btn-ing-right-toggle" data-action="ing-toggle-right" data-tier="P1" aria-pressed="true" data-tip="收起右侧 OCR 校对栏" aria-label="切换右侧校对栏">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2" stroke="currentColor" stroke-width="1.35"/><line x1="10.2" y1="2.8" x2="10.2" y2="13.2" stroke="currentColor" stroke-width="1.35"/><rect class="panel-fill" x="10.6" y="3.1" width="3.3" height="9.8" rx="0.8" fill="currentColor"/></svg>
+            </button>
+          </div>
+
+          <div class="ocr-queue-strip" id="ing-check-queue" role="group" aria-label="入库前待核验差异列表"></div>
+          <div class="amber-banner" id="ing-diag-banner"></div>
+
+          <div class="ing-split-flex" id="ing-split-wrap">
+            <div class="ing-pane" id="ing-left-pane">
+              <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;font-weight:600;color:var(--cr-text-secondary)">
+                <span>左：原件 PDF 扫描页与差异切片</span>
+                <span class="mono" id="ing-page-tag">P.14</span>
+              </div>
+              <div id="ing-left-visual"></div>
+            </div>
+            <div class="resizer-v" id="ing-resizer" data-resize="ing-right" role="separator" aria-orientation="vertical" data-tip="拖动调整左右栏比例，双击重置"></div>
+            <div class="ing-pane" id="ing-right-pane">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                <strong style="font-size:12px;color:var(--cr-text-secondary)">右：OCR 识别结果与原地修正</strong>
+                <div style="display:flex;gap:4px">
+                  <button type="button" class="btn btn-sm active-seg" id="btn-ing-ftext" data-action="ing-fix-text" data-tier="P1" data-tip="直接修正错别字或漏字">改错字</button>
+                  <button type="button" class="btn btn-sm" id="btn-ing-fimg" data-action="ing-fix-image" data-tier="P1" data-tip="将误切为图片的表格/文字补录为正文">框图补录</button>
+                </div>
+              </div>
+              <div id="ing-overlays-box" style="display:flex;flex-direction:column;gap:5px"></div>
+              <div class="field">
+                <label for="ing-patch-input">校验确认后的入库正文</label>
+                <textarea id="ing-patch-input" rows="4"></textarea>
+              </div>
+              <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:auto">
+                <button type="button" class="btn btn-sm" data-action="ing-verify-pass" data-tier="P1" data-tip="确认 OCR 与原件完全一致，放行此页（可撤销）">原件一致</button>
+                <button type="button" class="btn btn-sm btn-primary" data-action="ing-verify-fix" data-tier="P1" data-tip="采用上方修正后的文本并放行此页（可撤销）">应用修正</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- STEP 3: Commit Receipt -->
+        <div id="ing-view-3" hidden>
+          <div class="card state-card" style="max-width:600px">
+            <span class="badge green" style="margin-bottom:8px">100% 校验通过 · 已写入永久知识库</span>
+            <h2 style="margin:0 0 6px;font-size:15.5px" id="ing-commit-title">本批文档已完成入库校验并同步索引</h2>
+            <p class="mono" style="font-size:11.5px;color:var(--cr-text-secondary);margin:0 0 14px" id="ing-commit-meta"></p>
+            <div style="display:flex;justify-content:center;gap:8px">
+              <button type="button" class="btn" data-goto="docs" data-tier="P1">去文档库</button>
+              <button type="button" class="btn btn-primary" data-action="ing-open-committed-reader" data-tier="P1">打开原件</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- PLACE 3: DOCS (Default Landing) -->
+      <section data-place="docs" class="page-wrap" aria-labelledby="h-docs">
+        <div class="place-header">
+          <div>
+            <h1 id="h-docs">永久知识库文档</h1>
+            <p class="place-sub">kb_store.db · 仅存放已通过入库前 OCR 校验的正式合规文档；外部 Agent 严格只读</p>
+          </div>
+          <button type="button" class="btn" data-goto="ingest" data-action="docs-go-ingest" data-tier="P0" data-tip="前往「入库」工作台上传文件/文件夹并做入库前 OCR 校验">+ 导入</button>
+        </div>
+
+        <div class="triage-grid" role="group" aria-label="文档状态快速筛选">
+          <button type="button" class="triage-card" id="triage-all" data-action="docs-filter-all" data-tier="P1" aria-pressed="true" data-tip="查看全部已入库文档">
+            <span class="triage-label">全部</span>
+            <span class="triage-num tabular" id="cnt-docs-all">6</span>
+          </button>
+          <button type="button" class="triage-card" id="triage-active" data-action="docs-filter-active" data-tier="P1" aria-pressed="false" data-tip="查看当前参与检索的现行有效文档">
+            <span class="triage-label">现行启用</span>
+            <span class="triage-num tabular" style="color:var(--cr-green-text)" id="cnt-docs-active">5</span>
+          </button>
+          <button type="button" class="triage-card" id="triage-inactive" data-action="docs-filter-inactive" data-tier="P1" aria-pressed="false" data-tip="已手动停用或已被新版替代的文档">
+            <span class="triage-label">已停用/替旧</span>
+            <span class="triage-num tabular" id="cnt-docs-inactive">1</span>
+          </button>
+        </div>
+
+        <div class="filter-bar">
+          <input type="search" id="docs-search" class="pill-search" placeholder="搜索标准号或文档标题 (如 GB 50016 / 甲苯 / 动火)..." aria-label="搜索文档">
+          <select id="docs-role-filter" aria-label="按文档角色筛选">
+            <option value="">全部角色</option>
+            <option value="EXTERNAL_NORM">外部法规标准</option>
+            <option value="CORP_ACTIVE_RULE">企业现行制度</option>
+            <option value="HISTORICAL_ARCHIVE">历史存档</option>
+          </select>
+          <select id="docs-genre-filter" aria-label="按体裁筛选">
+            <option value="">全部体裁</option>
+            <option value="NAT_STANDARD">国标规范</option>
+            <option value="STATUTE_LAW">法律法规</option>
+            <option value="SDS_16SEC">化学品 SDS</option>
+            <option value="GENERIC_FALLBACK">通用制度</option>
+          </select>
+          <button type="button" class="btn btn-sm" id="btn-docs-ent-scope" data-action="docs-toggle-ent-scope" data-tier="P1" data-tip="切换仅看当前激活企业制度+通用标准 / 全部企业文档">全企业</button>
+        </div>
+
+        <div class="doc-list" id="docs-list-box" role="list" aria-label="文档列表"></div>
+      </section>
+
+      <!-- PLACE 4: READER -->
+      <section data-place="reader" class="page-wrap full-bleed" aria-labelledby="h-reader" hidden>
+        <div class="bc-banner" id="reader-bc-banner" hidden>
+          <span id="reader-bc-text">BroadcastChannel 单实例无刷新复用 (&lt;3ms)</span>
+          <button type="button" class="icon-btn icon-btn-sm" data-action="reader-dismiss-bc" data-tier="P2" data-tip="关闭提示" aria-label="关闭提示">×</button>
+        </div>
+
+        <div class="reader-toolbar">
+          <h1 id="h-reader" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)">原件阅读器</h1>
+          <form class="reader-uri-form" data-action="reader-jump-uri">
+            <input type="text" id="reader-uri-input" class="pill-search" value="《建筑设计防火规范》第 3.2.1 条" placeholder="输入规范名、条号定位 (如 3.2.1 / 4.2.1 / 甲苯)..." aria-label="输入规范名、条号定位">
+            <button type="submit" class="icon-btn" data-tier="P1" data-tip="按规范名、条号或内部锚点定位" aria-label="定位条款">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="4.6" stroke="currentColor" stroke-width="1.4"/><line x1="10.5" y1="10.5" x2="14" y2="14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+            </button>
+          </form>
+          <div style="display:flex;align-items:center;gap:3px">
+            <button type="button" class="icon-btn icon-btn-sm" data-action="reader-prev-page" data-tier="P1" data-tip="上一页" aria-label="上一页">‹</button>
+            <span class="mono" style="font-size:11px;padding:0 3px" id="reader-page-label">18/124</span>
+            <button type="button" class="icon-btn icon-btn-sm" data-action="reader-next-page" data-tier="P1" data-tip="下一页" aria-label="下一页">›</button>
+          </div>
+          <button type="button" class="icon-btn" data-action="reader-bookmark-note" data-open-drawer="note-drawer" data-tier="P1" data-tip="将当前条款记入书签笔记" aria-label="记入书签笔记">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 2.5h8a.8.8 0 0 1 .8.8v10.2L8 10.6l-4.8 2.9V3.3a.8.8 0 0 1 .8-.8Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/></svg>
+          </button>
+          <button type="button" class="icon-btn" id="btn-reader-mute" data-action="reader-toggle-mute" data-tier="P1" data-tip="屏蔽此噪音条款（后续检索将跳过）" aria-label="屏蔽噪音条款">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.2 8s2.2-4 5.8-4 5.8 4 5.8 4-2.2 4-5.8 4-5.8-4-5.8-4Z" stroke="currentColor" stroke-width="1.3"/><line x1="2.5" y1="2.5" x2="13.5" y2="13.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>
+          </button>
+          <button type="button" class="icon-btn" id="btn-reader-pane" data-action="reader-toggle-pane" data-tier="P1" aria-pressed="true" data-tip="收起右侧目录与条款栏" aria-label="切换右侧栏">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2" stroke="currentColor" stroke-width="1.35"/><line x1="10.2" y1="2.8" x2="10.2" y2="13.2" stroke="currentColor" stroke-width="1.35"/><rect class="panel-fill" x="10.6" y="3.1" width="3.3" height="9.8" rx="0.8" fill="currentColor"/></svg>
+          </button>
+        </div>
+
+        <div class="reader-body" id="reader-body">
+          <div class="reader-stage-col">
+            <div class="pdf-viewport" id="reader-pdf-viewport">
+              <div class="card state-card" id="reader-tombstone-card" hidden>
+                <span class="badge muted" style="margin-bottom:8px">源文档已移除</span>
+                <h2 style="margin:0 0 6px;font-size:15px">该源文档已由用户移除</h2>
+                <p style="color:var(--cr-text-secondary);margin:0 0 14px" id="reader-tombstone-msg"></p>
+                <div style="display:flex;justify-content:center;gap:8px">
+                  <button type="button" class="btn" data-goto="docs" data-tier="P1">返回文档库</button>
+                  <button type="button" class="btn btn-primary" data-action="reader-reset-clause" data-tier="P1">看示例条文</button>
+                </div>
+              </div>
+
+              <div class="pdf-page-slot" id="reader-pdf-slot">
+                <div class="pdf-sheet" id="reader-pdf-sheet"></div>
+              </div>
+              <div class="pdf-page-slot" id="reader-pdf-slot-next" hidden>
+                <div class="pdf-sheet" id="reader-pdf-sheet-next"></div>
+              </div>
+            </div>
+
+            <div class="pdf-bottom-bar">
+              <div style="display:flex;align-items:center;gap:6px">
+                <button type="button" class="btn btn-sm" id="btn-reader-scroll" data-action="reader-toggle-scroll" data-tier="P1" data-tip="切换单页翻页 / 连续瀑布流视图">单页</button>
+                <span class="mono" style="color:var(--cr-text-muted)">离线原件 · 0 CDN</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:4px">
+                <button type="button" class="icon-btn icon-btn-sm" data-action="reader-zoom-out" data-tier="P1" data-tip="缩小原件" aria-label="缩小">−</button>
+                <span class="mono" style="min-width:46px;text-align:center" id="reader-zoom-label">100%</span>
+                <button type="button" class="icon-btn icon-btn-sm" data-action="reader-zoom-in" data-tier="P1" data-tip="放大原件" aria-label="放大">+</button>
+                <button type="button" class="icon-btn icon-btn-sm active-seg" id="btn-reader-fit" data-action="reader-zoom-fit" data-tier="P1" data-tip="自适应当前窗口宽度" aria-label="自适应窗口宽度">
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 6V3.5h2.5M13.5 6V3.5H11M2.5 10v2.5h2.5M13.5 10v2.5H11" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="resizer-v" id="reader-resizer" data-resize="reader-side" role="separator" aria-orientation="vertical" data-tip="拖动调整右栏宽度，双击重置"></div>
+          <aside class="reader-side-pane" id="reader-side-pane" aria-label="文档目录、条款上下文与热修面板">
+            <div class="side-tabs" id="reader-side-tabs" role="group" aria-label="右栏视图切换">
+              <button type="button" class="side-tab-btn" id="btn-rtab-toc" data-action="reader-tab-toc" data-tier="P1" aria-pressed="true">文档目录</button>
+              <button type="button" class="side-tab-btn" id="btn-rtab-detail" data-action="reader-tab-detail" data-tier="P1" aria-pressed="false">条款与说明</button>
+            </div>
+
+            <div id="reader-toc-view" style="display:flex;flex-direction:column;gap:8px">
+              <div class="toc-meta-bar">
+                <div style="display:flex;align-items:center;gap:6px">
+                  <span class="badge blue" id="toc-depth-badge">OCR 3 级目录</span>
+                  <span class="mono" style="font-size:11px;color:var(--cr-text-muted)" id="toc-count-meta">14 节点</span>
+                </div>
+                <button type="button" class="icon-btn icon-btn-sm" id="btn-toc-toggle-all" data-action="toc-toggle-all" data-tier="P2" data-tip="收起全部章节" aria-label="收起或展开全部章节">
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4.5 6.2 8 3l3.5 3.2M4.5 9.8 8 13l3.5-3.2" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
+              </div>
+              <input type="search" id="toc-filter-input" class="pill-search" placeholder="过滤章节号或标题 (如 3.2 / 耐火)..." aria-label="过滤文档目录">
+              <div class="toc-tree" id="toc-tree-box" role="tree" aria-label="文档章节目录"></div>
+            </div>
+
+            <div id="reader-context-view" hidden style="display:flex;flex-direction:column;gap:10px">
+              <div>
+                <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:5px" id="rc-badges"></div>
+                <div style="font-size:11px;color:var(--cr-text-muted)" id="rc-path"></div>
+              </div>
+              <div class="card" style="padding:10px;background:var(--cr-bg-shell)">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px">
+                  <span style="font-size:11.5px;font-weight:700">条款正文</span>
+                  <button type="button" class="icon-btn icon-btn-sm icon-btn-pri" id="btn-reader-hotfix" data-action="reader-toggle-hotfix" data-tier="P0" data-tip="原地纠错热修：修改错别字或框选误切图片补录，毫秒同步索引" aria-label="纠错热修">
+                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M11.6 2.4a1.4 1.4 0 0 1 2 2L5.5 12.5 2.5 13.5l1-3 8.1-8.1Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+                  </button>
+                </div>
+                <div id="rc-body" style="font-size:12.5px"></div>
+              </div>
+              <details id="rc-expl-wrap" open>
+                <summary style="cursor:pointer;font-size:12px;font-weight:700;color:var(--cr-text-secondary)">《条文说明》</summary>
+                <p id="rc-expl" style="margin:6px 0 0;font-size:12px;color:var(--cr-text-secondary)"></p>
+              </details>
+              <div>
+                <div style="font-size:11.5px;font-weight:700;color:var(--cr-text-secondary);margin-bottom:5px">关联工程附图 (300 DPI)</div>
+                <button type="button" class="fig-thumb-btn" data-open-modal="figure-lightbox" data-tier="P1" data-tip="全屏灯箱查看 300-DPI 离线高清工程附图">
+                  <svg viewBox="0 0 280 86" width="100%" height="72" aria-hidden="true">
+                    <rect x="2" y="2" width="276" height="82" rx="4" fill="#fff" stroke="#c4c7c5"/>
+                    <rect x="22" y="18" width="74" height="46" fill="#d3e3fd" stroke="#0b57d0" stroke-width="1.5"/>
+                    <text x="59" y="45" font-size="10" text-anchor="middle" fill="#041e49">甲类厂房</text>
+                    <rect x="184" y="18" width="74" height="46" fill="#fef7e0" stroke="#b06000" stroke-width="1.5"/>
+                    <text x="221" y="45" font-size="10" text-anchor="middle" fill="#b06000">明火散发点</text>
+                    <line x1="98" y1="41" x2="182" y2="41" stroke="#d93025" stroke-width="1.5" stroke-dasharray="4 3"/>
+                    <text x="140" y="35" font-size="10" font-weight="700" text-anchor="middle" fill="#d93025">D ≥ 30m</text>
+                  </svg>
+                  <span style="font-size:11.5px;color:var(--cr-primary);font-weight:600">图 3.2.1 · 放大查看 ⤢</span>
+                </button>
+              </div>
+              <div>
+                <div style="font-size:11.5px;font-weight:700;color:var(--cr-text-secondary);margin-bottom:5px">交叉引用条款</div>
+                <div id="rc-xrefs" style="display:flex;flex-wrap:wrap;gap:6px"></div>
+              </div>
+              <div>
+                <div style="font-size:11.5px;font-weight:700;color:var(--cr-text-secondary);margin-bottom:4px">当前企业关联笔记</div>
+                <div id="rc-notes" style="font-size:12px;color:var(--cr-text-secondary)"></div>
+              </div>
+            </div>
+
+            <form id="reader-hotfix-form" data-action="reader-submit-hotfix" hidden style="display:flex;flex-direction:column;gap:9px">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <strong style="font-size:12.5px">原地纠错热修</strong>
+                <span style="font-size:11px;color:var(--cr-text-muted)" id="hf-anchor-lbl"></span>
+              </div>
+              <div style="display:flex;gap:6px">
+                <button type="button" class="btn btn-sm active-seg" id="hf-btn-text" data-action="hotfix-mode-text" data-tier="P1" data-tip="直接修改 OCR 识别错字或漏字">改错字</button>
+                <button type="button" class="btn btn-sm" id="hf-btn-img" data-action="hotfix-mode-image" data-tier="P1" data-tip="框选原件上被误切为图片的表格或文字并录入正文">框图补录</button>
+              </div>
+              <div id="hf-bbox-wrap" hidden>
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+                  <label style="font-size:11.5px;font-weight:600;color:var(--cr-primary)">蓝框坐标 [x0, y0, x1, y1]</label>
+                  <button type="button" class="btn btn-sm btn-ghost" data-action="reader-adjust-bbox" data-tier="P2" data-tip="微调左侧原件上的蓝色截图框">微调框选</button>
+                </div>
+                <div class="bbox-grid">
+                  <input type="text" class="mono" id="hf-x0" value="72" aria-label="x0">
+                  <input type="text" class="mono" id="hf-y0" value="214" aria-label="y0">
+                  <input type="text" class="mono" id="hf-x1" value="548" aria-label="x1">
+                  <input type="text" class="mono" id="hf-y1" value="296" aria-label="y1">
+                </div>
+              </div>
+              <div class="field"><label for="hf-patched-text">修订后条款正文</label><textarea id="hf-patched-text" rows="5"></textarea></div>
+              <div class="field"><label for="hf-op-note">热修备注</label><input type="text" id="hf-op-note" placeholder="如：修正扫描件数字 3.0h"></div>
+              <div style="display:flex;gap:6px;justify-content:flex-end">
+                <button type="button" class="btn btn-sm" data-action="reader-toggle-hotfix" data-tier="P1">取消</button>
+                <button type="submit" class="btn btn-sm btn-primary" data-tier="P1" data-tip="保存修订并毫秒同步本地全文与向量检索索引">保存修订</button>
+              </div>
+            </form>
+          </aside>
+        </div>
+      </section>
+
+      <!-- PLACE 5: NOTES -->
+      <section data-place="notes" class="page-wrap" aria-labelledby="h-notes" hidden>
+        <div class="place-header">
+          <div>
+            <h1 id="h-notes">书签笔记与合规待办</h1>
+            <p class="place-sub">关联文档换版或删除时，受影响笔记自动置顶亮黄灯提醒；点击蓝字条文直达原件定位</p>
+          </div>
+          <button type="button" class="btn" data-action="note-new" data-open-drawer="note-drawer" data-tier="P0" data-tip="新建企业私有整改待办或个人跨企业通用笔记">+ 新建</button>
+        </div>
+
+        <div class="filter-bar">
+          <div style="display:flex;gap:4px" role="group" aria-label="作用域筛选">
+            <button type="button" class="btn btn-sm active-seg" id="nf-scope-all" data-action="notes-scope-all" data-tier="P1" data-tip="显示本厂私有与个人通用全部笔记">全部</button>
+            <button type="button" class="btn btn-sm" id="nf-scope-ent" data-action="notes-scope-ent" data-tier="P1" data-tip="仅看当前激活企业的私有笔记与整改待办">本厂</button>
+            <button type="button" class="btn btn-sm" id="nf-scope-personal" data-action="notes-scope-personal" data-tier="P1" data-tip="仅看跨企业复用的个人通用经验">通用</button>
+          </div>
+          <div style="display:flex;gap:4px;margin-left:auto" role="group" aria-label="状态筛选">
+            <button type="button" class="btn btn-sm active-seg" id="nf-st-all" data-action="notes-status-all" data-tier="P1" data-tip="不限待办状态">全部</button>
+            <button type="button" class="btn btn-sm" id="nf-st-todo" data-action="notes-status-todo" data-tier="P1" data-tip="仅看尚未完成的整改待办">待办</button>
+            <button type="button" class="btn btn-sm" id="nf-st-alert" data-action="notes-status-alert" data-tier="P1" data-tip="仅看因关联法源换版/删除亮起黄灯的笔记">黄灯</button>
+          </div>
+        </div>
+        <div id="notes-list-box"></div>
+      </section>
+
+      <!-- PLACE 6: BACKUP -->
+      <section data-place="backup" class="page-wrap" aria-labelledby="h-backup" hidden>
+        <div class="place-header">
+          <div>
+            <h1 id="h-backup">防携密分包备份</h1>
+            <p class="place-sub">个人通用资产与企业私有资产物理分包导出与一键挂载还原</p>
+          </div>
+          <button type="button" class="btn" data-action="backup-export" data-tier="P0" data-tip="按所选模式导出离线 .zip 备份包">导出备份</button>
+        </div>
+
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+            <h2 style="margin:0;font-size:13.5px">分离式备份导出与还原</h2>
+            <button type="button" class="btn btn-sm" data-open-modal="confirm-restore" data-tier="P1" data-tip="选择本地 .zip 备份包还原档案、笔记与热修补丁">导入还原</button>
+          </div>
+          <div class="scope-choice" role="group" aria-label="备份导出范围">
+            <button type="button" class="scope-opt" id="bk-opt-personal" data-action="backup-scope-personal" data-tier="P1" aria-pressed="true">
+              <div style="display:flex;justify-content:space-between;align-items:center"><strong>模式 A · 仅个人通用资产</strong><span class="badge green">零携密</span></div>
+              <span style="font-size:11.5px;color:var(--cr-text-secondary)">仅含个人热修补丁、通用经验笔记与通用标准；物理剔除全部企业档案与家规。</span>
+            </button>
+            <button type="button" class="scope-opt" id="bk-opt-ent" data-action="backup-scope-enterprise" data-tier="P1" aria-pressed="false">
+              <div style="display:flex;justify-content:space-between;align-items:center"><strong>模式 B · 含企业私有完整包</strong><span class="badge amber">含家规</span></div>
+              <span style="font-size:11.5px;color:var(--cr-text-secondary)">打包指定企业或全部企业的档案、现行制度与私有整改笔记，适配本机重装。</span>
+            </button>
+          </div>
+          <div class="field" id="bk-ent-select-wrap" hidden style="max-width:320px"><label for="bk-ent-select">包含的企业范围</label><select id="bk-ent-select"></select></div>
+          <div id="bk-receipt" class="card" style="margin-top:8px;background:var(--cr-bg-shell);padding:9px;font-size:12px" hidden></div>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<!-- 6 RESIZABLE RIGHT DRAWERS -->
+<aside data-drawer="enterprise-drawer" aria-label="企业上下文切换与管理" hidden>
+  <div class="drawer-resizer" data-resize="drawer" role="separator" aria-orientation="vertical" data-tip="拖动调整侧栏宽度，双击重置"></div>
+  <div class="drawer-head">
+    <h2>激活企业上下文</h2>
+    <button type="button" class="icon-btn" data-close-drawer="enterprise-drawer" aria-pressed="true" data-tip="收起侧栏 (Esc)" aria-label="收起侧栏"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2" stroke="currentColor" stroke-width="1.35"/><line x1="10.2" y1="2.8" x2="10.2" y2="13.2" stroke="currentColor" stroke-width="1.35"/><rect class="panel-fill" x="10.6" y="3.1" width="3.3" height="9.8" rx="0.8" fill="currentColor"/></svg></button>
+  </div>
+  <div class="drawer-body">
+    <div id="ent-list-box" style="display:flex;flex-direction:column;gap:8px"></div>
+    <hr style="border:0;border-top:1px solid var(--cr-border-subtle);width:100%">
+    <form data-action="ent-save" style="display:flex;flex-direction:column;gap:9px">
+      <strong style="font-size:12.5px">新增受审企业</strong>
+      <div class="field"><label for="ent-in-name">企业名称</label><input type="text" id="ent-in-name" required placeholder="如：华南精密电子二厂"></div>
+      <div class="field"><label for="ent-in-region">属地代码</label><input type="text" id="ent-in-region" class="mono" required placeholder="CN-GD-SZ"></div>
+      <div class="field"><label for="ent-in-tag">行业标签</label><input type="text" id="ent-in-tag" placeholder="锂电储能 / 化工园区"></div>
+      <div class="field"><label for="ent-in-note">背景备注</label><textarea id="ent-in-note" rows="2"></textarea></div>
+      <button type="submit" class="btn btn-primary" data-tier="P1">保存并激活</button>
+    </form>
+  </div>
+</aside>
+
+<aside data-drawer="doc-detail-drawer" aria-label="文档详情与操作" hidden>
+  <div class="drawer-resizer" data-resize="drawer" role="separator" aria-orientation="vertical" data-tip="拖动调整侧栏宽度，双击重置"></div>
+  <div class="drawer-head">
+    <h2 id="dd-title">文档详情</h2>
+    <button type="button" class="icon-btn" data-close-drawer="doc-detail-drawer" aria-pressed="true" data-tip="收起侧栏 (Esc)" aria-label="收起侧栏"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2" stroke="currentColor" stroke-width="1.35"/><line x1="10.2" y1="2.8" x2="10.2" y2="13.2" stroke="currentColor" stroke-width="1.35"/><rect class="panel-fill" x="10.6" y="3.1" width="3.3" height="9.8" rx="0.8" fill="currentColor"/></svg></button>
+  </div>
+  <div class="drawer-body">
+    <div style="display:flex;flex-wrap:wrap;gap:6px" id="dd-badges"></div>
+    <div class="kv-grid" id="dd-kv"></div>
+    <div style="display:flex;flex-direction:column;gap:7px;margin-top:4px">
+      <button type="button" class="btn btn-primary" data-action="doc-open-reader" data-tier="P1" data-tip="在离线原件阅读器中打开并定位核心条文">打开原件</button>
+      <button type="button" class="btn" id="dd-btn-toggle" data-action="doc-toggle-enable" data-tier="P1" data-tip="停用后 Agent 检索将跳过此文档，随时可恢复">停用检索</button>
+      <button type="button" class="btn btn-tonal" data-action="doc-start-replace" data-tier="P1" data-tip="跳转至入库工作台上传新版替换当前版本：旧条文自动废止并提醒关联笔记">换版替旧</button>
+      <button type="button" class="btn btn-danger" data-open-modal="confirm-delete-doc" data-tier="P2" data-tip="永久删除文档与索引并保留墓碑保护">删除文档</button>
+    </div>
+  </div>
+</aside>
+
+<aside data-drawer="note-drawer" aria-label="编辑书签笔记" hidden>
+  <div class="drawer-resizer" data-resize="drawer" role="separator" aria-orientation="vertical" data-tip="拖动调整侧栏宽度，双击重置"></div>
+  <div class="drawer-head">
+    <h2 id="nd-title">新建书签笔记</h2>
+    <button type="button" class="icon-btn" data-close-drawer="note-drawer" aria-pressed="true" data-tip="收起侧栏 (Esc)" aria-label="收起侧栏"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2" stroke="currentColor" stroke-width="1.35"/><line x1="10.2" y1="2.8" x2="10.2" y2="13.2" stroke="currentColor" stroke-width="1.35"/><rect class="panel-fill" x="10.6" y="3.1" width="3.3" height="9.8" rx="0.8" fill="currentColor"/></svg></button>
+  </div>
+  <form class="drawer-body" data-action="note-save">
+    <div class="field"><label for="nd-scope">归属作用域</label><select id="nd-scope"><option value="ENTERPRISE_PRIVATE">当前企业私有</option><option value="PERSONAL_GENERAL">个人跨企业通用</option></select></div>
+    <div class="field"><label for="nd-status">待办状态</label><select id="nd-status"><option value="OPEN_TODO">待整改</option><option value="DONE">已完成</option><option value="NONE">纯备忘</option></select></div>
+    <div class="field"><label for="nd-content">笔记与整改结论</label><textarea id="nd-content" rows="4" required placeholder="记录条款适用说明或整改期限..."></textarea></div>
+    <div class="field"><label for="nd-uris">关联条款书签（可填规范名或条号）</label><textarea id="nd-uris" rows="2" placeholder="《建筑设计防火规范》第 3.2.1 条"></textarea></div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:auto">
+      <button type="button" class="btn" data-close-drawer="note-drawer">取消</button>
+      <button type="submit" class="btn btn-primary" data-tier="P1">保存</button>
+    </div>
+  </form>
+</aside>
+
+<aside data-drawer="channel-ops-drawer" aria-label="渠道运维：队列、反爬与规则" hidden>
+  <div class="drawer-resizer" data-resize="drawer" role="separator" aria-orientation="vertical" data-tip="拖动调整侧栏宽度，双击重置"></div>
+  <div class="drawer-head">
+    <h2>渠道运维 (队列 / 反爬 / 规则)</h2>
+    <button type="button" class="icon-btn" data-close-drawer="channel-ops-drawer" aria-pressed="true" data-tip="收起侧栏 (Esc)" aria-label="收起侧栏"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2" stroke="currentColor" stroke-width="1.35"/><line x1="10.2" y1="2.8" x2="10.2" y2="13.2" stroke="currentColor" stroke-width="1.35"/><rect class="panel-fill" x="10.6" y="3.1" width="3.3" height="9.8" rx="0.8" fill="currentColor"/></svg></button>
+  </div>
+  <div class="drawer-body">
+    <div class="seg-bar" style="margin:0" role="group" aria-label="运维分类">
+      <button type="button" class="seg-btn" id="btn-ops-queue" data-action="ch-ops-tab" data-val="queue" data-tier="P2" aria-pressed="true">抓取队列</button>
+      <button type="button" class="seg-btn" id="btn-ops-waf" data-action="ch-ops-tab" data-val="waf" data-tier="P2" aria-pressed="false">反爬 WAF</button>
+      <button type="button" class="seg-btn" id="btn-ops-rules" data-action="ch-ops-tab" data-val="rules" data-tier="P2" aria-pressed="false">过滤规则</button>
+    </div>
+    <div id="ops-view-queue"></div>
+    <div id="ops-view-waf" hidden></div>
+    <div id="ops-view-rules" hidden>
+      <div id="ops-rules-list" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px"></div>
+      <form data-action="ch-rule-add" style="display:flex;gap:6px">
+        <input type="text" id="ops-rule-input" required placeholder="新增噪音过滤词 (如：培训班 / 公示)" style="flex:1">
+        <button type="submit" class="btn btn-sm btn-primary" data-tier="P1">添加</button>
+      </form>
+    </div>
+  </div>
+</aside>
+
+<aside data-drawer="channel-inspector-drawer" aria-label="源头子栏目挂载巡检" hidden>
+  <div class="drawer-resizer" data-resize="drawer" role="separator" aria-orientation="vertical" data-tip="拖动调整侧栏宽度，双击重置"></div>
+  <div class="drawer-head">
+    <h2 id="ci-title">栏目巡检</h2>
+    <button type="button" class="icon-btn" data-close-drawer="channel-inspector-drawer" aria-pressed="true" data-tip="收起侧栏 (Esc)" aria-label="收起侧栏"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2" stroke="currentColor" stroke-width="1.35"/><line x1="10.2" y1="2.8" x2="10.2" y2="13.2" stroke="currentColor" stroke-width="1.35"/><rect class="panel-fill" x="10.6" y="3.1" width="3.3" height="9.8" rx="0.8" fill="currentColor"/></svg></button>
+  </div>
+  <div class="drawer-body">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+      <span class="mono" style="font-size:11.5px;color:var(--cr-text-muted)" id="ci-domain"></span>
+      <button type="button" class="btn btn-sm btn-tonal" data-action="ch-channel-reaudit" data-tier="P1" data-tip="重新探测该官方源头的栏目列表与样本标题">重检栏目</button>
+    </div>
+    <div id="ci-list" style="display:flex;flex-direction:column;gap:8px"></div>
+  </div>
+</aside>
+
+<aside data-drawer="channel-add-drawer" aria-label="新增自定义官方源头" hidden>
+  <div class="drawer-resizer" data-resize="drawer" role="separator" aria-orientation="vertical" data-tip="拖动调整侧栏宽度，双击重置"></div>
+  <div class="drawer-head">
+    <h2>新增自定义官方源头</h2>
+    <button type="button" class="icon-btn" data-close-drawer="channel-add-drawer" aria-pressed="true" data-tip="收起侧栏 (Esc)" aria-label="收起侧栏"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2" stroke="currentColor" stroke-width="1.35"/><line x1="10.2" y1="2.8" x2="10.2" y2="13.2" stroke="currentColor" stroke-width="1.35"/><rect class="panel-fill" x="10.6" y="3.1" width="3.3" height="9.8" rx="0.8" fill="currentColor"/></svg></button>
+  </div>
+  <form class="drawer-body" data-action="ch-add-source">
+    <div class="field"><label for="ca-name">机构名称</label><input type="text" id="ca-name" required placeholder="如：无锡市应急管理局"></div>
+    <div class="field"><label for="ca-level">行政级别</label><select id="ca-level"><option value="municipal">市级/特区与工业强市</option><option value="provincial">省级</option><option value="national">国家级/国际</option></select></div>
+    <div class="field"><label for="ca-domain">官方域名 / 列表页地址</label><input type="text" id="ca-domain" class="mono" required placeholder="yjglj.wuxi.gov.cn"></div>
+    <div class="field"><label for="ca-adapter">解析模式</label><select id="ca-adapter"><option value="custom_html">HTML 列表解析</option><option value="custom_json">JSON 接口解析</option></select></div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:auto">
+      <button type="button" class="btn" data-close-drawer="channel-add-drawer">取消</button>
+      <button type="submit" class="btn btn-primary" data-tier="P1">保存源头</button>
+    </div>
+  </form>
+</aside>
+
+<!-- 6 SINGLE-LAYER MODALS (NEVER NESTED, NO data-open-modal INSIDE) -->
+<dialog data-modal="cmd-palette" aria-label="全局命令面板">
+  <div class="modal-head"><strong>命令面板 (Ctrl+K)</strong><button type="button" class="icon-btn icon-btn-sm" data-close-modal="cmd-palette" data-tip="关闭 (Esc)" aria-label="关闭">×</button></div>
+  <div class="modal-body">
+    <input type="search" id="cmd-filter-input" class="pill-search" placeholder="输入命令过滤..." aria-label="过滤命令">
+    <div id="cmd-list" style="display:flex;flex-direction:column;gap:4px">
+      <button type="button" class="cmd-item" data-goto="channels" data-close-modal="cmd-palette"><span>前往 · 官方渠道库 (新规动态/台账/源头)</span><span class="mono">channels</span></button>
+      <button type="button" class="cmd-item" data-goto="ingest" data-close-modal="cmd-palette"><span>前往 · 入库工作台 (上传与 OCR 校验闸门)</span><span class="mono">ingest</span></button>
+      <button type="button" class="cmd-item" data-goto="docs" data-close-modal="cmd-palette"><span>前往 · 永久知识库文档</span><span class="mono">docs</span></button>
+      <button type="button" class="cmd-item" data-goto="reader" data-close-modal="cmd-palette"><span>前往 · 原件 PDF 阅读器</span><span class="mono">reader</span></button>
+      <button type="button" class="cmd-item" data-goto="notes" data-close-modal="cmd-palette"><span>前往 · 书签笔记与待办</span><span class="mono">notes</span></button>
+      <button type="button" class="cmd-item" data-goto="backup" data-close-modal="cmd-palette"><span>前往 · 防携密分包备份</span><span class="mono">backup</span></button>
+      <button type="button" class="cmd-item" data-open-drawer="enterprise-drawer" data-close-modal="cmd-palette"><span>切换当前激活受审企业</span><span class="mono">enterprise</span></button>
+      <button type="button" class="cmd-item" data-open-drawer="channel-ops-drawer" data-close-modal="cmd-palette"><span>打开渠道运维 (队列/反爬/过滤规则)</span><span class="mono">ops</span></button>
+      <button type="button" class="cmd-item" data-action="sim-agent-deeplink" data-close-modal="cmd-palette"><span>模拟 Agent 蓝字单实例跳页</span><span class="mono">RFC-C08</span></button>
+      <button type="button" class="cmd-item" data-action="reset-demo" data-close-modal="cmd-palette"><span>重置原型全部演示数据</span><span class="mono">reset</span></button>
+    </div>
+  </div>
+</dialog>
+
+<dialog data-modal="confirm-delete-doc" aria-label="确认物理删除文档">
+  <div class="modal-head"><strong style="color:var(--cr-danger-text)">确认物理删除该文档？</strong><button type="button" class="icon-btn icon-btn-sm" data-close-modal="confirm-delete-doc" data-tip="关闭 (Esc)" aria-label="关闭">×</button></div>
+  <div class="modal-body"><p style="margin:0" id="cd-doc-msg"></p></div>
+  <div class="modal-foot">
+    <button type="button" class="btn" data-close-modal="confirm-delete-doc">取消</button>
+    <button type="button" class="btn btn-danger" data-action="doc-confirm-delete" data-tier="P1">确认删除</button>
+  </div>
+</dialog>
+
+<dialog data-modal="confirm-restore" aria-label="确认挂载还原备份包">
+  <div class="modal-head"><strong>导入还原备份包</strong><button type="button" class="icon-btn icon-btn-sm" data-close-modal="confirm-restore" data-tip="关闭 (Esc)" aria-label="关闭">×</button></div>
+  <div class="modal-body"><p style="margin:0">模拟挂载 <code>compliancerag_backup_20261225.zip</code>，还原企业档案、书签笔记并重放个人热修补丁。</p></div>
+  <div class="modal-foot">
+    <button type="button" class="btn" data-close-modal="confirm-restore">取消</button>
+    <button type="button" class="btn btn-primary" data-action="backup-confirm-restore" data-tier="P1">确认还原</button>
+  </div>
+</dialog>
+
+<dialog data-modal="confirm-force-commit" aria-label="存在未核验 OCR 差异提醒">
+  <div class="modal-head"><strong style="color:var(--cr-amber-text)">仍有未核验的 OCR 差异项</strong><button type="button" class="icon-btn icon-btn-sm" data-close-modal="confirm-force-commit" data-tip="关闭 (Esc)" aria-label="关闭">×</button></div>
+  <div class="modal-body"><p style="margin:0" id="cfc-msg">当前批次仍有未核验的 OCR 与原件差异页。建议先核对修正后再写入永久库，避免错误文本进入检索索引。</p></div>
+  <div class="modal-foot">
+    <button type="button" class="btn btn-primary" data-close-modal="confirm-force-commit">继续核对</button>
+    <button type="button" class="btn btn-danger" data-action="ing-confirm-force-commit" data-tier="P1">跳过并强制入库</button>
+  </div>
+</dialog>
+
+<dialog data-modal="figure-lightbox" aria-label="300-DPI 工程附图全屏缩放查看">
+  <div class="modal-head"><strong>图 3.2.1 甲类厂房与明火散发地点防火间距示意图 (300 DPI)</strong><button type="button" class="icon-btn icon-btn-sm" data-close-modal="figure-lightbox" data-tip="关闭 (Esc)" aria-label="关闭">×</button></div>
+  <div class="modal-body" style="background:var(--cr-bg-stage);align-items:center">
+    <svg viewBox="0 0 640 240" width="100%" style="background:#fff;border:1px solid var(--cr-border-strong);border-radius:6px" aria-label="防火间距示意图">
+      <rect x="44" y="46" width="170" height="128" fill="#d3e3fd" stroke="#0b57d0" stroke-width="2"/>
+      <text x="129" y="106" font-size="16" font-weight="700" text-anchor="middle" fill="#041e49">甲类生产厂房</text>
+      <text x="129" y="130" font-size="12" text-anchor="middle" fill="#041e49">耐火等级：一级 / 二级</text>
+      <rect x="426" y="46" width="170" height="128" fill="#fef7e0" stroke="#b06000" stroke-width="2"/>
+      <text x="511" y="106" font-size="16" font-weight="700" text-anchor="middle" fill="#b06000">明火或散发火花地点</text>
+      <text x="511" y="130" font-size="12" text-anchor="middle" fill="#b06000">固定动火区 / 锅炉房</text>
+      <line x1="216" y1="110" x2="424" y2="110" stroke="#d93025" stroke-width="2.5" stroke-dasharray="8 5"/>
+      <polygon points="216,110 228,104 228,116" fill="#d93025"/>
+      <polygon points="424,110 412,104 412,116" fill="#d93025"/>
+      <text x="320" y="96" font-size="15" font-weight="700" text-anchor="middle" fill="#d93025">最小防火间距 D ≥ 30.0 m</text>
+      <text x="320" y="210" font-size="11.5" text-anchor="middle" fill="#444746">来源：GB 50016-2014 (2018年版) 第 3.4.1 条及条文说明</text>
+    </svg>
+  </div>
+</dialog>
+
+<output id="ux-toast" role="status" aria-live="polite" hidden>
+  <span id="toast-msg"></span>
+  <button type="button" id="btn-undo" data-action="undo-last" hidden>撤销</button>
+</output>
+<div id="ux-tooltip" role="tooltip" hidden></div>
+
+<script type="application/json" id="ux-handoff-contract">
+{
+  "project": "ComplianceRAG-v2.3-Unified-Workbench",
+  "archetype": "top-bar-companion-workbench + 3-step-pre-ingest-gate + regpulse-channel-hub + resizable-split-reader",
+  "places": [
+    {"id": "channels", "title": "官方渠道库", "p0_action": "ch-quick-fetch"},
+    {"id": "ingest", "title": "入库工作台", "p0_action": "ing-primary-next"},
+    {"id": "docs", "title": "永久知识库文档", "p0_action": "docs-go-ingest"},
+    {"id": "reader", "title": "原件阅读器", "p0_action": "reader-toggle-hotfix"},
+    {"id": "notes", "title": "书签笔记与合规待办", "p0_action": "note-new"},
+    {"id": "backup", "title": "防携密分包备份", "p0_action": "backup-export"}
+  ],
+  "actions": [
+    "sim-agent-deeplink", "sim-tombstone-deeplink", "retry-load", "empty-start-ingest", "undo-last", "reset-demo",
+    "ch-quick-fetch", "ch-tab-feed", "ch-tab-registry", "ch-tab-sources", "ch-feed-filter",
+    "ch-send-to-ingest", "ch-mark-relevant", "ch-mark-noise", "ch-reg-only-missing", "ch-reg-send-ingest", "ch-reg-open-local",
+    "ch-src-level", "ch-src-toggle-group", "ch-inspect-source", "ch-probe-source", "ch-toggle-source",
+    "ch-ops-tab", "ch-queue-toggle", "ch-waf-toggle-headless", "ch-rule-add", "ch-channel-toggle-keep", "ch-channel-reaudit", "ch-add-source",
+    "ing-primary-next", "ing-step-1", "ing-step-2", "ing-step-3", "ingest-clear-replace",
+    "ing-src-files", "ing-src-folder", "ing-src-paths", "ing-src-channel",
+    "ing-pick-files", "ing-remove-file", "ing-pick-folder", "ing-remove-push",
+    "ing-policy-smart", "ing-policy-strict", "ing-lookup-job",
+    "ing-gate-filter", "ing-diff-mode", "ing-toggle-right", "ing-select-check",
+    "ing-fix-text", "ing-fix-image", "ing-verify-pass", "ing-verify-fix", "ing-confirm-force-commit", "ing-open-committed-reader",
+    "docs-go-ingest", "docs-filter-all", "docs-filter-active", "docs-filter-inactive", "docs-toggle-ent-scope",
+    "doc-select", "doc-open-reader", "doc-toggle-enable", "doc-start-replace", "doc-confirm-delete",
+    "reader-dismiss-bc", "reader-jump-uri", "reader-jump-clause", "reader-prev-page", "reader-next-page",
+    "reader-bookmark-note", "reader-toggle-mute", "reader-toggle-pane", "reader-toggle-hotfix", "reader-adjust-bbox",
+    "reader-reset-clause", "reader-tab-toc", "reader-tab-detail", "toc-toggle-all", "toc-toggle-node", "toc-jump",
+    "reader-toggle-scroll", "reader-zoom-out", "reader-zoom-in", "reader-zoom-fit",
+    "hotfix-mode-text", "hotfix-mode-image", "reader-submit-hotfix",
+    "note-new", "notes-scope-all", "notes-scope-ent", "notes-scope-personal",
+    "notes-status-all", "notes-status-todo", "notes-status-alert",
+    "note-ack-alert", "note-toggle-todo", "note-jump-reader", "note-edit", "note-save",
+    "ent-activate", "ent-save",
+    "backup-scope-personal", "backup-scope-enterprise", "backup-export", "backup-confirm-restore"
+  ],
+  "tiering": {
+    "P0": ["ch-quick-fetch", "ing-primary-next", "docs-go-ingest", "reader-toggle-hotfix", "note-new", "backup-export"],
+    "P1": [
+      "ch-tab-feed", "ch-tab-registry", "ch-tab-sources", "ch-feed-filter", "ch-send-to-ingest", "ch-mark-relevant", "ch-mark-noise",
+      "ch-reg-only-missing", "ch-reg-send-ingest", "ch-reg-open-local", "ch-src-level", "ch-src-toggle-group", "ch-inspect-source",
+      "ch-probe-source", "ch-toggle-source", "ch-channel-toggle-keep", "ch-channel-reaudit", "ch-add-source", "ch-rule-add",
+      "ing-step-1", "ing-step-2", "ing-step-3", "ing-src-files", "ing-src-folder", "ing-src-paths", "ing-src-channel",
+      "ing-pick-files", "ing-pick-folder", "ing-policy-smart", "ing-policy-strict", "ing-lookup-job",
+      "ing-gate-filter", "ing-diff-mode", "ing-toggle-right", "ing-select-check", "ing-fix-text", "ing-fix-image",
+      "ing-verify-pass", "ing-verify-fix", "ing-confirm-force-commit", "ing-open-committed-reader",
+      "docs-filter-all", "docs-filter-active", "docs-filter-inactive", "docs-toggle-ent-scope",
+      "doc-select", "doc-open-reader", "doc-toggle-enable", "doc-start-replace", "doc-confirm-delete",
+      "reader-jump-uri", "reader-jump-clause", "reader-prev-page", "reader-next-page", "reader-bookmark-note",
+      "reader-toggle-mute", "reader-toggle-pane", "reader-reset-clause", "reader-tab-toc", "reader-tab-detail", "toc-jump",
+      "reader-toggle-scroll", "reader-zoom-out", "reader-zoom-in", "reader-zoom-fit", "hotfix-mode-text", "hotfix-mode-image", "reader-submit-hotfix",
+      "notes-scope-all", "notes-scope-ent", "notes-scope-personal", "notes-status-all", "notes-status-todo", "notes-status-alert",
+      "note-ack-alert", "note-toggle-todo", "note-jump-reader", "note-edit", "note-save",
+      "ent-activate", "ent-save", "backup-scope-personal", "backup-scope-enterprise", "backup-confirm-restore",
+      "retry-load", "empty-start-ingest"
+    ],
+    "P2": [
+      "sim-agent-deeplink", "sim-tombstone-deeplink", "undo-last", "reset-demo",
+      "ch-ops-tab", "ch-queue-toggle", "ch-waf-toggle-headless",
+      "ingest-clear-replace", "ing-remove-file", "ing-remove-push",
+      "reader-dismiss-bc", "reader-adjust-bbox", "toc-toggle-all", "toc-toggle-node"
+    ]
+  },
+  "state_coverage": ["populated", "empty", "error", "contract"],
+  "layout_and_ux_invariants": [
+    "top_bar_persistent_6_tabs_ordered_by_dataflow_for_agent_sidepane",
+    "all_side_panes_and_drawers_drag_resizable_and_collapsible_via_iconic_toggle",
+    "pre_ingest_ocr_vs_original_verification_gate_replaces_post_hoc_sampling",
+    "reader_right_pane_always_docked_with_live_resizeobserver_pdf_autofit",
+    "clause_edit_pencil_adjacent_to_clause_body_and_instant_hover_tooltips",
+    "never_expose_raw_omega_uri_or_programmer_enums_as_primary_labels"
+  ],
+  "api_endpoint_map": {
+    "Existing 24 ComplianceRAG Routes": "contracts/ts/openapi.json (docs, ingest, host/pick-paths, reader, enterprises, notes, backup, sandbox)",
+    "RFC-C08 BroadcastChannel": "Single-instance zero-reload Markdown citation jump",
+    "RFC-C09 Reader Outline + Human Refs": "GET /api/v1/reader/docs/{doc_id}/outline + NoteRecord.bookmarked_refs",
+    "RFC-C10 Pre-Ingest Verification Gate": "POST /api/v1/ingest/stage -> GET /api/v1/ingest/stage/{batch_id}/diffs -> POST /api/v1/ingest/stage/{batch_id}/commit (replaces post-hoc /ocr-review)",
+    "RFC-C11 Channel Hub Bridge (dsh-regpulse)": "GET /api/regpulse/feed, /registry, /sources, /sources/{id}/channels, /ops/queue, /ops/waf, /ops/rules",
+    "RFC-C12 Remove Ephemeral Sandbox TTL": "Remove sandbox monitor/TTL auto-destruct across frontend, backend, contracts, and docs (pending Build execution)"
+  }
+}
+</script>
+
+<script>
+const SEED = {
+  enterprises: [
+    { enterprise_id: "ENT-HD", enterprise_name: "华东智造化工有限公司", region_code: "CN-JS-SZ", industry_tag: "精细化工", background_note: "苏州工业园区甲类溶剂车间，执行二级动火提级审批", is_active: true },
+    { enterprise_id: "ENT-NB", enterprise_name: "长三角新能源电池材料基地", region_code: "CN-ZJ-NB", industry_tag: "锂电前驱体", background_note: "宁波石化区，涉及 NMP 回收与防爆区域划分", is_active: false },
+    { enterprise_id: "ENT-CD", enterprise_name: "西南精密涂装制造厂", region_code: "CN-SC-CD", industry_tag: "汽车涂装", background_note: "喷漆室 VOCs 蓄热焚烧 RTO 联锁治理", is_active: false }
+  ],
+  docs: [
+    { doc_id: "DOC-GB50016", title: "建筑设计防火规范", norm_std_code: "GB 50016-2014 (2018年版)", doc_role: "EXTERNAL_NORM", genre_adapter: "NAT_STANDARD", authority_tier: "STATUTE_MANDATORY", enterprise_id: null, region_code: "CN", ocr_verified: true, status: "ACTIVE", is_enabled: true, default_clause: "CL-GB50016-321" },
+    { doc_id: "DOC-AQ3009", title: "危险场所电气防爆安全规范", norm_std_code: "AQ 3009-2007", doc_role: "EXTERNAL_NORM", genre_adapter: "NAT_STANDARD", authority_tier: "STATUTE_MANDATORY", enterprise_id: null, region_code: "CN", ocr_verified: true, status: "ACTIVE", is_enabled: true, default_clause: "CL-AQ3009-421" },
+    { doc_id: "DOC-CORP-HOTWORK", title: "华东智造动火作业与受限空间安全管理制度 (2026修订)", norm_std_code: "EHS-HD-014-R3", doc_role: "CORP_ACTIVE_RULE", genre_adapter: "GENERIC_FALLBACK", authority_tier: "CORP_BINDING", enterprise_id: "ENT-HD", region_code: "CN-JS-SZ", ocr_verified: true, status: "ACTIVE", is_enabled: true, default_clause: "CL-CORP-51" },
+    { doc_id: "DOC-SDS-TOLUENE", title: "甲苯化学品安全技术说明书 (16项SDS)", norm_std_code: "SDS-CAS-108-88-3", doc_role: "EXTERNAL_NORM", genre_adapter: "SDS_16SEC", authority_tier: "TECH_RECOMMENDED", enterprise_id: null, region_code: "CN", ocr_verified: true, status: "ACTIVE", is_enabled: true, default_clause: "CL-SDS-09" },
+    { doc_id: "DOC-GBZ2-1", title: "工作场所有害因素职业接触限值 第1部分：化学有害因素", norm_std_code: "GBZ 2.1-2019", doc_role: "EXTERNAL_NORM", genre_adapter: "NAT_STANDARD", authority_tier: "STATUTE_MANDATORY", enterprise_id: null, region_code: "CN", ocr_verified: true, status: "ACTIVE", is_enabled: true, default_clause: "CL-GB50016-321" },
+    { doc_id: "DOC-CORP-OLD", title: "华东智造动火作业管理规定 (2023旧版)", norm_std_code: "EHS-HD-014-R2", doc_role: "HISTORICAL_ARCHIVE", genre_adapter: "GENERIC_FALLBACK", authority_tier: "PRACTICE_REFERENCE", enterprise_id: "ENT-HD", region_code: "CN-JS-SZ", ocr_verified: true, status: "SUPERSEDED", is_enabled: false, default_clause: "CL-CORP-51" }
+  ],
+  channelFeed: [
+    { id: "CAND-01", title: "危险化学品企业特殊作业安全规范 修改单 (GB 30871-2022/XG1)", docNo: "GB 30871-2022/XG1", source: "应急管理部", date: "2026-12-20", verdict: "relevant_law_or_std", inKb: false },
+    { id: "CAND-02", title: "江苏省化工园区动火与受限空间百日攻坚专项执法通知", docNo: "苏应急〔2026〕84号", source: "江苏省应急管理厅", date: "2026-12-22", verdict: "enforcement_priority", inKb: false },
+    { id: "CAND-03", title: "关于《建筑设计防火规范》甲类厂房防火墙耐火极限官方解读", docNo: "建标解读〔2026〕19号", source: "住建部标准定额司", date: "2026-12-18", verdict: "official_interpretation", inKb: false },
+    { id: "CAND-04", title: "电化学储能电站安全规程 (公开征求意见稿)", docNo: "TC113-2026-07", source: "全国消防标委会 TC113", date: "2026-12-19", verdict: "draft_consultation", inKb: false },
+    { id: "CAND-05", title: "甲苯储存仓库电气防爆区域划分政务问答回复", docNo: "危化问答-2026-312", source: "应急部危化司问答API", date: "2026-12-15", verdict: "policy_qa", inKb: true }
+  ],
+  channelRegistry: [
+    { id: "REG-01", title: "建筑设计防火规范 (2018年版)", docNo: "GB 50016-2014", hierarchy: "国家标准", authority: "住建部 / 应急部", validity: "现行有效", localDocId: "DOC-GB50016" },
+    { id: "REG-02", title: "危险化学品企业特殊作业安全规范", docNo: "GB 30871-2022", hierarchy: "国家标准", authority: "应急管理部", validity: "已修订", localDocId: null },
+    { id: "REG-03", title: "危险场所电气防爆安全规范", docNo: "AQ 3009-2007", hierarchy: "行业标准", authority: "原安监总局", validity: "现行有效", localDocId: "DOC-AQ3009" },
+    { id: "REG-04", title: "江苏省化工企业动火与受限空间作业安全技术规范", docNo: "DB32/T 4512-2026", hierarchy: "地方标准", authority: "江苏省市监局", validity: "即将实施", localDocId: null },
+    { id: "REG-05", title: "固定式压力容器安全技术监察规程", docNo: "TSG 21-2016", hierarchy: "特种设备规范", authority: "市场监管总局", validity: "现行有效", localDocId: null }
+  ],
+  channelSources: [
+    { id: "src-samr-gb", name: "国家标准全文公开系统", level: "national", unit: "全国法规标准首发总平台", domain: "openstd.samr.gov.cn", status: "mounted", statusText: "API直连", hasQa: false, enabled: true, channels: [{ id: "ch-1", name: "强制性国家标准全文", role: "policy_doc", keep: true, priority: 98, renderMode: "http", samples: ["GB 30871-2022 特殊作业安全规范", "GB 50016-2014 建规"] }] },
+    { id: "src-mem", name: "中华人民共和国应急管理部", level: "national", unit: "国务院部委与国家局", domain: "mem.gov.cn", status: "has_qa", statusText: "4栏·含1问答", hasQa: true, enabled: true, channels: [{ id: "ch-2", name: "政策法规与标准发布", role: "policy_doc", keep: true, priority: 95, renderMode: "http", samples: ["GB 30871 修改单公告"] }, { id: "ch-3", name: "公众留言与危化问答 API", role: "policy_qa", keep: true, priority: 90, renderMode: "http", samples: ["甲苯仓库防爆区域划分答复"] }, { id: "ch-4", name: "培训班与会议通知", role: "irrelevant_column", keep: false, priority: 0, renderMode: "http", samples: ["年度业务培训通知"] }] },
+    { id: "src-tc251", name: "全国危化品管理标委会 (SAC/TC251)", level: "national", unit: "全国专业标委会", domain: "tc251.sacinfo.org.cn", status: "mounted", statusText: "3栏已挂载", hasQa: false, enabled: true, channels: [{ id: "ch-5", name: "标准征求意见与报批稿", role: "draft_notice", keep: true, priority: 88, renderMode: "http", samples: ["危化品储罐区安全规范征求意见"] }] },
+    { id: "src-echa", name: "欧盟 ECHA (REACH / SVHC / CBAM)", level: "national", unit: "国际与出海供应链", domain: "echa.europa.eu", status: "mounted", statusText: "无头穿透", hasQa: false, enabled: true, channels: [{ id: "ch-6", name: "SVHC Candidate List Updates", role: "policy_doc", keep: true, priority: 92, renderMode: "headless", samples: ["SVHC 31st Update 2026"] }] },
+    { id: "src-js-yj", name: "江苏省应急管理厅", level: "provincial", unit: "省级应急管理厅 (31省满编)", domain: "yjglt.jiangsu.gov.cn", status: "has_qa", statusText: "5栏·含1问答", hasQa: true, enabled: true, channels: [{ id: "ch-7", name: "危化品专项执法部署", role: "enforcement_notice", keep: true, priority: 94, renderMode: "http", samples: ["江苏省化工园区动火专项执法通知"] }, { id: "ch-8", name: "在线咨询政务问答", role: "policy_qa", keep: true, priority: 86, renderMode: "http", samples: ["二级动火审批时限咨询"] }] },
+    { id: "src-zj-st", name: "浙江省生态环境厅", level: "provincial", unit: "省级生态环境厅 (31省满编)", domain: "sthjt.zj.gov.cn", status: "blocked", statusText: "WAF拦截", hasQa: false, enabled: true, channels: [{ id: "ch-9", name: "危废与排污许可规范", role: "policy_doc", keep: true, priority: 85, renderMode: "headless", samples: ["需切无头浏览器绕过 L2 WAF"] }] },
+    { id: "src-gd-sj", name: "广东省市场监督管理局", level: "provincial", unit: "省级市场监管局 (31省满编)", domain: "amr.gd.gov.cn", status: "mounted", statusText: "3栏已挂载", hasQa: false, enabled: true, channels: [{ id: "ch-10", name: "广东省地方标准 DB44", role: "policy_doc", keep: true, priority: 89, renderMode: "http", samples: ["DB44/T 锂电池仓库防火要求"] }] },
+    { id: "src-sz-yj", name: "苏州市应急管理局", level: "municipal", unit: "工业强市监管局 (24城)", domain: "yjglj.suzhou.gov.cn", status: "mounted", statusText: "2栏已挂载", hasQa: false, enabled: true, channels: [{ id: "ch-11", name: "工业园区安全监管通知", role: "enforcement_notice", keep: true, priority: 90, renderMode: "http", samples: ["苏州工业园区溶剂车间专项检查"] }] },
+    { id: "src-nb-yj", name: "宁波市应急管理局", level: "municipal", unit: "计划单列市与特区", domain: "yjglj.ningbo.gov.cn", status: "mounted", statusText: "API直连", hasQa: false, enabled: true, channels: [{ id: "ch-12", name: "石化区安全规范性文件", role: "policy_doc", keep: true, priority: 88, renderMode: "http", samples: ["宁波石化区动火作业提级管理通知"] }] },
+    { id: "src-shenzhen-sj", name: "深圳市市场监督管理局", level: "municipal", unit: "计划单列市与特区", domain: "amr.sz.gov.cn", status: "mounted", statusText: "无头穿透", hasQa: false, enabled: false, channels: [{ id: "ch-13", name: "特区技术规范 SZDB/Z", role: "policy_doc", keep: true, priority: 85, renderMode: "headless", samples: ["SZDB/Z 储能消防技术规范"] }] }
+  ],
+  channelOps: {
+    queueRunning: true,
+    checkpoints: [
+      { source: "应急管理部", status: "运行中", scanned: 128, inserted: 14, interval: "1.5s" },
+      { source: "江苏省应急管理厅", status: "已完成", scanned: 86, inserted: 9, interval: "2.0s" },
+      { source: "浙江省生态环境厅", status: "L2 WAF 退避", scanned: 12, inserted: 0, interval: "8.0s" }
+    ],
+    wafProfiles: [
+      { domain: "mem.gov.cn", level: "L0_OPEN", headless: false },
+      { domain: "sthjt.zj.gov.cn", level: "L2_RIVER_WAF", headless: true },
+      { domain: "amr.sz.gov.cn", level: "L1_SESSION", headless: true }
+    ],
+    noiseRules: ["培训班", "中标公示", "人事任免", "财务决算", "采购招标"]
+  },
+  stagedFiles: [
+    { id: "F-1", name: "AQ3009-2007_危险场所电气防爆安全规范.pdf", size: "4.2 MB", type: "PDF" },
+    { id: "F-2", name: "甲苯_化学品安全技术说明书_16项SDS.pdf", size: "1.1 MB", type: "PDF" }
+  ],
+  channelPushQueue: [
+    { id: "PUSH-1", title: "危险化学品企业特殊作业安全规范 修改单 (GB 30871-2022/XG1)", source: "应急管理部", docNo: "GB 30871-2022/XG1" }
+  ],
+  stagedChecks: [
+    {
+      id: "CHK-01", docTitle: "危险场所电气防爆安全规范 (AQ 3009-2007)", pageNo: 14,
+      reason: "原件表格文字疑似被 OCR 误切为图片", detail: "与原件版面比对发现表 1 区域存在高密度文字轮廓，但 OCR 输出为 figure 块缺失 38 字",
+      confidence: 0.61, severity: "高", bbox: [112, 340, 520, 418], fixMode: "IMAGE_TO_TEXT",
+      text: "4.2.1 1区应选用隔爆型(d)、本质安全型(ia/ib)或正压型(p)防爆电气设备，严禁使用增安型非防爆接线盒。",
+      overlays: [
+        { level: "high", conf: 0.97, text: "4.2 爆炸性气体环境电气设备选型原则" },
+        { level: "low", conf: 0.61, text: "[差异拦截] 原件为正文表格，OCR 误判为图片区域" },
+        { level: "mid", conf: 0.84, text: "4.2.2 2区可选用无火花型(nA)或限制呼吸型(nR)设备。" }
+      ],
+      status: "PENDING"
+    },
+    {
+      id: "CHK-02", docTitle: "甲苯化学品安全技术说明书 (16项SDS)", pageNo: 6,
+      reason: "红色公章遮挡导致闪点数值与原件置信度冲突", detail: "第 9 部分闭杯闪点处覆盖红色受控章，OCR 读作 44℃，原件清晰度核验疑似 4.4℃",
+      confidence: 0.68, severity: "高", bbox: [96, 260, 488, 312], fixMode: "TEXT_FIX",
+      text: "第9部分 理化特性：闭杯闪点 4.4 ℃；爆炸极限 1.2% ~ 7.0% (V/V)；引燃温度 535 ℃。",
+      overlays: [
+        { level: "high", conf: 0.95, text: "外观与性状：无色透明液体，有类似苯的芳香气味" },
+        { level: "low", conf: 0.68, text: "[印章冲突] OCR 读作 44℃，建议核对原件小数点" },
+        { level: "high", conf: 0.93, text: "爆炸上限%(V/V)：7.0；爆炸下限%(V/V)：1.2" }
+      ],
+      status: "PENDING"
+    },
+    {
+      id: "CHK-03", docTitle: "特殊作业安全规范 修改单 (GB 30871-2022/XG1)", pageNo: 3,
+      reason: "第 5.2.3 条跨页编号跳跃待确认", detail: "第 3 页顶部条号由 5.2.1 跳至 5.2.8，疑似扫描污点把 3 误识为 8",
+      confidence: 0.74, severity: "中", bbox: [88, 120, 530, 178], fixMode: "TEXT_FIX",
+      text: "5.2.3 特级、一级动火安全作业票有效期不应超过 8h；二级动火安全作业票有效期不应超过 72h。",
+      overlays: [
+        { level: "mid", conf: 0.74, text: "[编号跳跃] OCR 识别为 5.2.8，请对照左侧原件确认是否为 5.2.3" },
+        { level: "high", conf: 0.96, text: "动火分析与动火作业间隔一般不超过 30 min。" }
+      ],
+      status: "PENDING"
+    }
+  ],
+  clauses: {
+    "CL-GB50016-321": {
+      clause_id: "CL-GB50016-321", doc_id: "DOC-GB50016", anchor_uri: "omega://gb50016-2014/clause/3.2.1",
+      norm_std_code: "GB 50016-2014 (2018年版)", doc_title: "建筑设计防火规范",
+      clause_path: "第3章 厂房和仓库 > 3.2 厂房和仓库的耐火等级 > 3.2.1",
+      page_no: 18, total_pages: 124, validity_status: "ACTIVE", is_mandatory_bold: true, is_muted: false,
+      body_text: "3.2.1 厂房和仓库的耐火等级可分为一、二、三、四级，相应建筑构件的燃烧性能和耐火极限，除本规范另有规定外，不应低于表 3.2.1 的规定。甲、乙类厂房的防火墙耐火极限不应低于 4.00h。",
+      sibling_text: "3.2.2 高层厂房，甲、乙类厂房的耐火等级不应低于二级，建筑面积不大于 300㎡ 的独立甲、乙类单层厂房可采用三级耐火等级的建筑。",
+      explanation_text: "【条文说明】本条为强制性条文。甲、乙类生产场所火灾荷载大、蔓延极快，防火墙 4.00h 耐火极限系防止火势跨防火分区穿透的底线要求，设计及技改审查时必须核对构件检测报告。",
+      cross_ref_uris: ["CL-AQ3009-421", "CL-CORP-51"],
+      citation_label: "[《建规》第3.2.1条]",
+      human_ref: "《建筑设计防火规范》第 3.2.1 条"
+    },
+    "CL-AQ3009-421": {
+      clause_id: "CL-AQ3009-421", doc_id: "DOC-AQ3009", anchor_uri: "omega://aq3009-2007/clause/4.2.1",
+      norm_std_code: "AQ 3009-2007", doc_title: "危险场所电气防爆安全规范",
+      clause_path: "第4章 防爆电气设备选型 > 4.2 爆炸性气体环境 > 4.2.1",
+      page_no: 14, total_pages: 56, validity_status: "ACTIVE", is_mandatory_bold: true, is_muted: false,
+      body_text: "4.2.1 1区应选用隔爆型(d)、本质安全型(ia/ib)或正压型(p)防爆电气设备，防爆标志须与现场爆炸性气体组别及温度组别匹配。",
+      sibling_text: "4.2.2 2区在正常运行时不产生火花、电弧的设备可选用增安型(e)或无火花型(nA)。",
+      explanation_text: "【条文说明】现场审查中常见问题为：1区检修临时照明误用普通 IP65 防水灯具，或防爆挠性管未有效密封导致隔爆失效。",
+      cross_ref_uris: ["CL-GB50016-321", "CL-SDS-09"],
+      citation_label: "[《电气防爆规范》4.2.1]",
+      human_ref: "《危险场所电气防爆安全规范》第 4.2.1 条"
+    },
+    "CL-CORP-51": {
+      clause_id: "CL-CORP-51", doc_id: "DOC-CORP-HOTWORK", anchor_uri: "omega://ehs-hd-014-r3/clause/5.1",
+      norm_std_code: "EHS-HD-014-R3", doc_title: "华东智造动火作业与受限空间安全管理制度 (2026修订)",
+      clause_path: "第5章 动火分级与提级审批 > 5.1 气体分析与监护",
+      page_no: 7, total_pages: 22, validity_status: "ACTIVE", is_mandatory_bold: false, is_muted: false,
+      body_text: "5.1 涉甲苯、乙酸乙酯等甲类溶剂车间动火，作业前 30 分钟内须完成双仪交叉气体检测（LEL < 0.2%），动火期间实行全程视频监控与专人持证监护。",
+      sibling_text: "5.2 节假日及夜间 20:00 后一切非抢修动火自动升级为特级动火，须由厂区安全总监现场签批。",
+      explanation_text: "",
+      cross_ref_uris: ["CL-GB50016-321", "CL-SDS-09"],
+      citation_label: "[《华东智造动火制度》5.1]",
+      human_ref: "《华东智造动火作业制度》第 5.1 条"
+    },
+    "CL-SDS-09": {
+      clause_id: "CL-SDS-09", doc_id: "DOC-SDS-TOLUENE", anchor_uri: "omega://sds-108-88-3/sec/9",
+      norm_std_code: "SDS-CAS-108-88-3", doc_title: "甲苯化学品安全技术说明书 (16项SDS)",
+      clause_path: "第9部分 理化特性 > 闪点与爆炸极限",
+      page_no: 6, total_pages: 16, validity_status: "ACTIVE", is_mandatory_bold: false, is_muted: false,
+      body_text: "第9部分 理化特性：闭杯闪点 4.4 ℃，属甲类易燃液体；爆炸极限 1.2% ~ 7.0% (V/V)；蒸气比空气重，能在较低处扩散到相当远的地方。",
+      sibling_text: "第7部分 操作处置与储存：密闭操作，全面通风，远离火种、热源，工作场所严禁吸烟。",
+      explanation_text: "",
+      cross_ref_uris: ["CL-GB50016-321", "CL-AQ3009-421"],
+      citation_label: "[《甲苯SDS》第9部分]",
+      human_ref: "《甲苯 SDS》第 9 部分（理化特性）"
+    }
+  },
+  docOutlines: {
+    "DOC-GB50016": [
+      { id: "TOC-GB-1", parent: null, level: 1, code: "第1章", title: "总则", page_no: 1, anchor_uri: "omega://gb50016-2014/ch/1", excerpt: "第1章 总则：明确本规范的制定目的、适用建筑范围与建筑防火通用原则。" },
+      { id: "TOC-GB-1-0", parent: "TOC-GB-1", level: 2, code: "1.0", title: "一般规定", page_no: 1, anchor_uri: "omega://gb50016-2014/sec/1.0", excerpt: "1.0 一般规定：涵盖新建、扩建和改建工业与民用建筑防火设计基本准则。" },
+      { id: "TOC-GB-1-0-1", parent: "TOC-GB-1-0", level: 3, code: "1.0.1", title: "制定目的与消防安全原则", page_no: 1, anchor_uri: "omega://gb50016-2014/clause/1.0.1", excerpt: "1.0.1 为了预防建筑火灾，减少火灾危害，保护人身和财产安全，制定本规范。" },
+      { id: "TOC-GB-3", parent: null, level: 1, code: "第3章", title: "厂房和仓库", page_no: 12, anchor_uri: "omega://gb50016-2014/ch/3", excerpt: "第3章 厂房和仓库：规定火灾危险性分类、耐火等级、层数面积与防火间距。" },
+      { id: "TOC-GB-3-1", parent: "TOC-GB-3", level: 2, code: "3.1", title: "火灾危险性分类", page_no: 12, anchor_uri: "omega://gb50016-2014/sec/3.1", excerpt: "3.1 火灾危险性分类：按闪点与爆炸下限划分为甲、乙、丙、丁、戊五类。" },
+      { id: "TOC-GB-3-1-1", parent: "TOC-GB-3-1", level: 3, code: "3.1.1", title: "生产的火灾危险性分类", page_no: 12, mandatory: true, anchor_uri: "omega://gb50016-2014/clause/3.1.1", excerpt: "3.1.1 闪点小于 28℃ 的液体属甲类火灾危险性。" },
+      { id: "TOC-GB-3-2", parent: "TOC-GB-3", level: 2, code: "3.2", title: "厂房和仓库的耐火等级", page_no: 18, anchor_uri: "omega://gb50016-2014/sec/3.2", excerpt: "3.2 厂房和仓库的耐火等级：规定各类建筑构件的燃烧性能与最低耐火极限。" },
+      { id: "TOC-GB-3-2-1", parent: "TOC-GB-3-2", level: 3, code: "3.2.1", title: "建筑构件燃烧性能与耐火极限", page_no: 18, mandatory: true, clause_id: "CL-GB50016-321", anchor_uri: "omega://gb50016-2014/clause/3.2.1" },
+      { id: "TOC-GB-3-2-2", parent: "TOC-GB-3-2", level: 3, code: "3.2.2", title: "甲、乙类厂房耐火等级下限", page_no: 19, mandatory: true, anchor_uri: "omega://gb50016-2014/clause/3.2.2", excerpt: "3.2.2 高层厂房，甲、乙类厂房的耐火等级不应低于二级。" },
+      { id: "TOC-GB-3-4", parent: "TOC-GB-3", level: 2, code: "3.4", title: "厂房的防火间距", page_no: 26, anchor_uri: "omega://gb50016-2014/sec/3.4", excerpt: "3.4 厂房的防火间距：甲类厂房与明火地点间距不应小于 30m。" }
+    ],
+    "DOC-AQ3009": [
+      { id: "TOC-AQ-1", parent: null, level: 1, code: "1", title: "范围", page_no: 1, anchor_uri: "omega://aq3009-2007/ch/1", excerpt: "1 范围：危险场所电气防爆安全技术要求。" },
+      { id: "TOC-AQ-4", parent: null, level: 1, code: "4", title: "防爆电气设备选型", page_no: 12, anchor_uri: "omega://aq3009-2007/ch/4", excerpt: "4 防爆电气设备选型原则。" },
+      { id: "TOC-AQ-4-2", parent: "TOC-AQ-4", level: 2, code: "4.2", title: "爆炸性气体环境", page_no: 14, anchor_uri: "omega://aq3009-2007/sec/4.2", excerpt: "4.2 爆炸性气体环境防爆设备选型。" },
+      { id: "TOC-AQ-4-2-1", parent: "TOC-AQ-4-2", level: 3, code: "4.2.1", title: "1区防爆设备选型 (d/ia/ib/p)", page_no: 14, mandatory: true, clause_id: "CL-AQ3009-421", anchor_uri: "omega://aq3009-2007/clause/4.2.1" }
+    ],
+    "DOC-CORP-HOTWORK": [
+      { id: "TOC-HW-1", parent: null, level: 1, code: "第一章", title: "职责分工", page_no: 1, anchor_uri: "omega://ehs-hd-014-r3/ch/1", excerpt: "第一章 职责分工：明确安全环保部与属地车间责任。" },
+      { id: "TOC-HW-1-1", parent: "TOC-HW-1", level: 2, code: "1.1", title: "安全环保部审批职责", page_no: 1, anchor_uri: "omega://ehs-hd-014-r3/clause/1.1", excerpt: "1.1 安全环保部负责特级及一级动火终审。" },
+      { id: "TOC-HW-5", parent: null, level: 1, code: "第五章", title: "动火分级与提级审批", page_no: 7, anchor_uri: "omega://ehs-hd-014-r3/ch/5", excerpt: "第五章 动火分级与提级审批。" },
+      { id: "TOC-HW-5-1", parent: "TOC-HW-5", level: 2, code: "5.1", title: "气体分析与监护 (LEL < 0.2%)", page_no: 7, clause_id: "CL-CORP-51", anchor_uri: "omega://ehs-hd-014-r3/clause/5.1" }
+    ],
+    "DOC-SDS-TOLUENE": [
+      { id: "TOC-SDS-1", parent: null, level: 1, code: "第1部分", title: "化学品及企业标识", page_no: 1, anchor_uri: "omega://sds-108-88-3/sec/1", excerpt: "第1部分：甲苯 (Toluene)，CAS No. 108-88-3。" },
+      { id: "TOC-SDS-2", parent: null, level: 1, code: "第2部分", title: "危险性概述 (GHS)", page_no: 2, anchor_uri: "omega://sds-108-88-3/sec/2", excerpt: "第2部分：易燃液体类别 2。" },
+      { id: "TOC-SDS-7", parent: null, level: 1, code: "第7部分", title: "操作处置与储存", page_no: 5, anchor_uri: "omega://sds-108-88-3/sec/7", excerpt: "第7部分：密闭操作，全面通风，远离火种。" },
+      { id: "TOC-SDS-9", parent: null, level: 1, code: "第9部分", title: "理化特性 (闪点 4.4℃)", page_no: 6, clause_id: "CL-SDS-09", anchor_uri: "omega://sds-108-88-3/sec/9" },
+      { id: "TOC-SDS-16", parent: null, level: 1, code: "第16部分", title: "其他信息", page_no: 15, anchor_uri: "omega://sds-108-88-3/sec/16", excerpt: "第16部分：依据 GB/T 16483 编制。" }
+    ]
+  },
+  notes: [
+    {
+      note_id: "NT-201", scope_type: "ENTERPRISE_PRIVATE", enterprise_id: "ENT-HD", todo_status: "OPEN_TODO",
+      note_content: "二号溶剂车间动火作业票仍沿用 2023 版 0.5% LEL 标准，需在 12 月底前按 2026 新版家规统一收紧为 0.2% LEL 并培训监护人。",
+      bookmarked_uris: ["omega://ehs-hd-014-r3/clause/5.1"],
+      has_doc_change_alert: true,
+      change_alert_hint: "关联法源《华东智造动火作业管理规定 (2023旧版)》已被新版《华东智造动火作业与受限空间安全管理制度 (2026修订)》替换，请复核本条笔记",
+      updated_at: "2026-12-24 14:20"
+    },
+    {
+      note_id: "NT-202", scope_type: "ENTERPRISE_PRIVATE", enterprise_id: "ENT-HD", todo_status: "OPEN_TODO",
+      note_content: "甲类罐区北侧临时配电箱防爆等级核验：须确认 1 区隔爆型 (d) 铭牌及电缆密封接头整改闭环。",
+      bookmarked_uris: ["omega://aq3009-2007/clause/4.2.1", "omega://gb50016-2014/clause/3.2.1"],
+      has_doc_change_alert: false, change_alert_hint: "", updated_at: "2026-12-23 17:05"
+    },
+    {
+      note_id: "NT-203", scope_type: "PERSONAL_GENERAL", enterprise_id: null, todo_status: "DONE",
+      note_content: "跨企业通用审稿经验：遇到甲苯/二甲苯工艺，同步交叉核对 GB 50016 防火间距 (≥30m) + AQ 3009 电气防爆 + GBZ 2.1 职业接触限值。",
+      bookmarked_uris: ["omega://gb50016-2014/clause/3.2.1", "omega://sds-108-88-3/sec/9"],
+      has_doc_change_alert: false, change_alert_hint: "", updated_at: "2026-12-20 09:42"
+    }
+  ]
+};
+
+const VERDICT_META = {
+  all: { label: "全部", cls: "blue" },
+  relevant_law_or_std: { label: "有效法标", cls: "green" },
+  enforcement_priority: { label: "执行重点", cls: "amber" },
+  official_interpretation: { label: "官方解读", cls: "purple" },
+  draft_consultation: { label: "征求草案", cls: "blue" },
+  policy_qa: { label: "政务问答", cls: "teal" },
+  pending: { label: "待判", cls: "muted" }
+};
+
+const LEVEL_META = {
+  national: "国家级与国际合规（中央机关 · 标委会 · 出海）",
+  provincial: "省级（31 省满编 · 应急/生态/市监/卫健）",
+  municipal: "市级（计划单列市 · 经济特区 · 24 工业强市）"
+};
+
+const S = {
+  mode: "populated",
+  place: "docs",
+  enterprises: structuredClone(SEED.enterprises),
+  docs: structuredClone(SEED.docs),
+  channelFeed: structuredClone(SEED.channelFeed),
+  channelRegistry: structuredClone(SEED.channelRegistry),
+  channelSources: structuredClone(SEED.channelSources),
+  channelOps: structuredClone(SEED.channelOps),
+  stagedFiles: structuredClone(SEED.stagedFiles),
+  channelPushQueue: structuredClone(SEED.channelPushQueue),
+  stagedChecks: structuredClone(SEED.stagedChecks),
+  clauses: structuredClone(SEED.clauses),
+  notes: structuredClone(SEED.notes),
+  // Channels UI
+  chTab: "feed",
+  chVerdict: "all",
+  chFeedSearch: "",
+  chRegHierarchy: "",
+  chRegStatus: "",
+  chRegOnlyMissing: false,
+  chSrcLevel: "all",
+  chSrcStatus: "",
+  chSrcCollapsed: new Set(),
+  chOpsTab: "queue",
+  inspectSourceId: "src-mem",
+  // Ingest UI
+  ingStep: 1,
+  ingSrcTab: "files",
+  ingPolicy: "smart",
+  ingFolderLabel: "",
+  replaceDocId: null,
+  ingGateOnlyPending: true,
+  ingDiffOverlay: false,
+  ingRightOpen: true,
+  ingRightWidth: 330,
+  selectedCheckId: "CHK-01",
+  lastCommittedDocId: null,
+  lastCommitMeta: "",
+  // Docs UI
+  docsTriage: "all",
+  docsSearch: "",
+  docsRole: "",
+  docsGenre: "",
+  docsEntOnly: false,
+  selectedDocId: "DOC-GB50016",
+  // Reader UI
+  currentClauseId: "CL-GB50016-321",
+  readerTombstone: null,
+  readerBcMsg: null,
+  readerPage: 18,
+  readerZoom: 100,
+  readerAutoFit: true,
+  savedManualZoom: null,
+  readerContinuous: false,
+  readerPaneOpen: true,
+  readerSideTab: "toc",
+  readerHotfixOpen: false,
+  readerSideWidth: 280,
+  tocCollapsed: new Set(),
+  tocSearch: "",
+  activeTocNodeId: "TOC-GB-3-2-1",
+  activeTocPreview: null,
+  hotfixMode: "TEXT_FIX",
+  hotfixBbox: [72, 214, 548, 296],
+  simCycle: 0,
+  // Notes / Backup / Drawers
+  notesScope: "all",
+  notesStatus: "all",
+  editingNoteId: null,
+  backupScope: "PERSONAL_GENERAL_ONLY",
+  backupReceipt: null,
+  drawerWidth: 360,
+  undoFn: null,
+  toastTimer: null
+};
+
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => [...document.querySelectorAll(s)];
+const esc = (str) => String(str ?? "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
+const activeEnterprise = () => S.enterprises.find((e) => e.is_active) || S.enterprises[0];
+
+function toast(msg, undoFn = null) {
+  if (S.toastTimer) clearTimeout(S.toastTimer);
+  S.undoFn = undoFn;
+  $("#toast-msg").textContent = msg;
+  $("#btn-undo").hidden = !undoFn;
+  $("#ux-toast").hidden = false;
+  S.toastTimer = setTimeout(() => { $("#ux-toast").hidden = true; S.undoFn = null; }, 5200);
+}
+
+function closeAllDrawers() { $$("aside[data-drawer]").forEach((d) => { d.hidden = true; }); }
+function openDrawer(name) {
+  closeAllDrawers();
+  const el = $(`aside[data-drawer="${name}"]`);
+  if (el) { el.style.width = `${S.drawerWidth}px`; el.hidden = false; }
+}
+function closeAllModals() { $$("dialog[data-modal]").forEach((d) => { if (d.open) d.close(); }); }
+
+function findClauseByUriOrId(q) {
+  const t = String(q || "").trim().toLowerCase();
+  if (!t) return null;
+  return Object.values(S.clauses).find((c) =>
+    [c.clause_id, c.anchor_uri, c.norm_std_code, c.doc_title, c.clause_path, c.human_ref, c.citation_label]
+      .some((v) => String(v || "").toLowerCase().includes(t))
+  );
+}
+
+function formatAnchorHuman(uri) {
+  const raw = String(uri || "").trim();
+  if (!raw) return "";
+  const cl = Object.values(S.clauses).find((c) => c.anchor_uri === raw || c.clause_id === raw || c.human_ref === raw);
+  if (cl) return cl.human_ref || cl.doc_title;
+  for (const [docId, nodes] of Object.entries(SEED.docOutlines)) {
+    const hit = nodes.find((n) => n.anchor_uri === raw);
+    if (hit) {
+      const doc = S.docs.find((d) => d.doc_id === docId) || SEED.docs.find((d) => d.doc_id === docId);
+      return `《${doc ? doc.title : docId}》${hit.code}`;
+    }
+  }
+  return raw.replace(/^omega:\/\//i, "").replace(/\/clause\//i, " 第 ").replace(/\/sec\//i, " 第 ");
+}
+
+function formatTodoStatus(st) { return st === "OPEN_TODO" ? "待整改" : st === "DONE" ? "已完成" : "备忘"; }
+function getDocOutline(docId) { return SEED.docOutlines[docId] || SEED.docOutlines["DOC-GB50016"]; }
+
+function syncActiveTocForClause(clause) {
+  if (!clause) return;
+  const nodes = getDocOutline(clause.doc_id);
+  const matched = nodes.find((n) => n.clause_id === clause.clause_id) || nodes[0];
+  S.activeTocNodeId = matched ? matched.id : null;
+  S.activeTocPreview = null;
+  S.tocSearch = "";
+  const inp = $("#toc-filter-input");
+  if (inp) inp.value = "";
+  if (matched) {
+    let p = matched.parent;
+    while (p) { S.tocCollapsed.delete(p); p = nodes.find((x) => x.id === p)?.parent || null; }
+  }
+}
+
+function renderShell() {
+  $$("#ux-proto-bar [data-set-state]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.setState === S.mode)));
+  $$("[data-state-view]").forEach((v) => { v.hidden = v.dataset.stateView !== S.mode; });
+  if (S.mode === "contract") {
+    $("#ux-contract-preview").textContent = JSON.stringify(JSON.parse($("#ux-handoff-contract").textContent), null, 2);
+  }
+  $$("[data-place]").forEach((p) => { p.hidden = p.dataset.place !== S.place; });
+  $$("[data-primary-nav] button[data-goto]").forEach((b) => {
+    if (b.dataset.goto === S.place) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
+  });
+
+  const ent = activeEnterprise();
+  $("#nav-ent-name").textContent = ent ? ent.enterprise_name : "未激活企业";
+  $("#nav-ent-region").textContent = ent ? ent.region_code : "配置";
+  $("#nav-ent-dot").style.background = ent ? "var(--cr-green-text)" : "var(--cr-text-muted)";
+
+  const chNew = S.channelFeed.filter((c) => !c.inKb && c.verdict !== "filtered_noise").length;
+  $("#nav-ch-badge").textContent = String(chNew);
+  $("#nav-ch-badge").hidden = chNew === 0;
+
+  const ingPending = S.stagedChecks.filter((c) => c.status === "PENDING").length;
+  $("#nav-ing-badge").textContent = String(ingPending);
+  $("#nav-ing-badge").hidden = ingPending === 0;
+
+  $("#nav-docs-count").textContent = String(S.docs.length);
+  const alertNotes = S.notes.filter((n) => n.has_doc_change_alert).length;
+  $("#nav-notes-badge").textContent = String(alertNotes);
+  $("#nav-notes-badge").hidden = alertNotes === 0;
+}
+
+function renderChannels() {
+  $("#btn-ch-feed").setAttribute("aria-pressed", String(S.chTab === "feed"));
+  $("#btn-ch-reg").setAttribute("aria-pressed", String(S.chTab === "registry"));
+  $("#btn-ch-src").setAttribute("aria-pressed", String(S.chTab === "sources"));
+  $("#ch-view-feed").hidden = S.chTab !== "feed";
+  $("#ch-view-registry").hidden = S.chTab !== "registry";
+  $("#ch-view-sources").hidden = S.chTab !== "sources";
+
+  const activeFeed = S.channelFeed.filter((c) => c.verdict !== "filtered_noise");
+  $("#ch-cnt-feed").textContent = String(activeFeed.length);
+  $("#ch-cnt-reg").textContent = String(S.channelRegistry.length);
+  $("#ch-cnt-src").textContent = String(S.channelSources.length);
+
+  // Feed chips
+  $("#ch-verdict-chips").innerHTML = Object.entries(VERDICT_META).map(([k, v]) => `
+    <button type="button" class="btn btn-sm ${S.chVerdict === k ? "active-seg" : ""}" data-action="ch-feed-filter" data-val="${k}" data-tier="P1">${v.label}</button>
+  `).join("");
+
+  const kw = S.chFeedSearch.trim().toLowerCase();
+  const feedRows = activeFeed.filter((c) => {
+    if (S.chVerdict !== "all" && c.verdict !== S.chVerdict) return false;
+    if (kw && ![c.title, c.docNo, c.source].some((x) => x.toLowerCase().includes(kw))) return false;
+    return true;
+  });
+
+  $("#ch-feed-list").innerHTML = feedRows.length ? feedRows.map((c) => {
+    const vm = VERDICT_META[c.verdict] || VERDICT_META.pending;
+    return `
+      <div class="feed-card">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+          <div style="min-width:0">
+            <div style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin-bottom:4px">
+              <span class="badge ${vm.cls}">${vm.label}</span>
+              ${c.inKb ? `<span class="badge green">本地已入库</span>` : `<span class="badge amber">未入库</span>`}
+              <span class="mono" style="font-size:11px;color:var(--cr-text-muted)">${esc(c.date)}</span>
+            </div>
+            <div style="font-weight:600;font-size:13px">${esc(c.title)}</div>
+            <div class="mono" style="font-size:11px;color:var(--cr-text-muted);margin-top:2px">${esc(c.docNo)} · ${esc(c.source)}</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:4px;flex-shrink:0">
+            ${c.inKb ? "" : `<button type="button" class="btn btn-sm btn-tonal" data-action="ch-send-to-ingest" data-id="${esc(c.id)}" data-tier="P1" data-tip="送入「入库」工作台进行入库前 OCR 校验与导入">送入入库</button>`}
+            <button type="button" class="icon-btn icon-btn-sm" data-action="ch-mark-relevant" data-id="${esc(c.id)}" data-tier="P1" data-tip="确认为有效法标" aria-label="确认有效">✓</button>
+            <button type="button" class="icon-btn icon-btn-sm" data-action="ch-mark-noise" data-id="${esc(c.id)}" data-tier="P1" data-tip="标为噪音公示并过滤（可撤销）" aria-label="标为噪音">×</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }).join("") : `<div class="card" style="text-align:center;color:var(--cr-text-muted)">当前筛选条件下无新规动态</div>`;
+
+  // Registry
+  $("#btn-ch-reg-missing").classList.toggle("active-seg", S.chRegOnlyMissing);
+  const regRows = S.channelRegistry.filter((r) => {
+    if (S.chRegHierarchy && r.hierarchy !== S.chRegHierarchy) return false;
+    if (S.chRegStatus && r.validity !== S.chRegStatus) return false;
+    if (S.chRegOnlyMissing && r.localDocId) return false;
+    return true;
+  });
+  $("#ch-reg-list").innerHTML = regRows.length ? regRows.map((r) => `
+    <div class="doc-row">
+      <div class="doc-main">
+        <div class="doc-line1">
+          <span>${esc(r.title)}</span>
+          <span class="badge ${r.validity === "现行有效" ? "green" : r.validity === "即将实施" ? "blue" : "amber"}">${esc(r.validity)}</span>
+          ${r.localDocId ? `<span class="badge green">本地已入库</span>` : `<span class="badge amber">未入库</span>`}
+        </div>
+        <div class="doc-line2 mono">${esc(r.docNo)} · ${esc(r.hierarchy)} · ${esc(r.authority)}</div>
+      </div>
+      <div>
+        ${r.localDocId
+          ? `<button type="button" class="btn btn-sm" data-action="ch-reg-open-local" data-doc-id="${esc(r.localDocId)}" data-tier="P1" data-tip="直接在原件阅读器查看本地已入库版本">看原件</button>`
+          : `<button type="button" class="btn btn-sm btn-tonal" data-action="ch-reg-send-ingest" data-id="${esc(r.id)}" data-tier="P1" data-tip="拉取该标准送入入库校验台">拉取入库</button>`}
+      </div>
+    </div>
+  `).join("") : `<div style="padding:20px;text-align:center;color:var(--cr-text-muted)">无匹配法标台账</div>`;
+
+  // Sources 3-Tier Tree
+  const levels = [["all", "全部"], ["national", "国家级/国际"], ["provincial", "省级"], ["municipal", "市级/特区"]];
+  $("#ch-src-level-bar").innerHTML = levels.map(([k, lbl]) => `
+    <button type="button" class="btn btn-sm ${S.chSrcLevel === k ? "active-seg" : ""}" data-action="ch-src-level" data-val="${k}" data-tier="P1">${lbl}</button>
+  `).join("");
+
+  const filteredSrc = S.channelSources.filter((s) => {
+    if (S.chSrcLevel !== "all" && s.level !== S.chSrcLevel) return false;
+    if (S.chSrcStatus === "mounted" && s.status === "blocked") return false;
+    if (S.chSrcStatus === "has_qa" && !s.hasQa) return false;
+    if (S.chSrcStatus === "blocked" && s.status !== "blocked") return false;
+    return true;
+  });
+
+  $("#ch-src-tree").innerHTML = ["national", "provincial", "municipal"].map((lvl) => {
+    const items = filteredSrc.filter((s) => s.level === lvl);
+    if (!items.length) return "";
+    const collapsed = S.chSrcCollapsed.has(lvl);
+    return `
+      <div class="src-group">
+        <button type="button" class="src-group-head" data-action="ch-src-toggle-group" data-val="${lvl}" data-tier="P1">
+          <span>${collapsed ? "▸" : "▾"} ${LEVEL_META[lvl]}</span>
+          <span class="mono" style="font-size:11px;color:var(--cr-text-muted)">${items.length}</span>
+        </button>
+        ${collapsed ? "" : items.map((s) => `
+          <div class="src-row">
+            <div style="min-width:0;flex:1">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <strong style="font-size:12.5px;${s.enabled ? "" : "opacity:.55"}">${esc(s.name)}</strong>
+                <span class="badge ${s.status === "blocked" ? "red" : s.hasQa ? "teal" : "green"}">${esc(s.statusText)}</span>
+                ${s.enabled ? "" : `<span class="badge muted">已暂停</span>`}
+              </div>
+              <div class="mono" style="font-size:11px;color:var(--cr-text-muted)">${esc(s.unit)} · ${esc(s.domain)}</div>
+            </div>
+            <div style="display:flex;gap:4px;flex-shrink:0">
+              <button type="button" class="btn btn-sm" data-action="ch-inspect-source" data-id="${esc(s.id)}" data-open-drawer="channel-inspector-drawer" data-tier="P1" data-tip="查看并勾选该官方源头已巡检的子栏目">栏目</button>
+              <button type="button" class="icon-btn icon-btn-sm" data-action="ch-probe-source" data-id="${esc(s.id)}" data-tier="P1" data-tip="立即执行连通性与反爬探测" aria-label="探测源头">↻</button>
+              <button type="button" class="icon-btn icon-btn-sm ${s.enabled ? "icon-btn-done" : ""}" data-action="ch-toggle-source" data-id="${esc(s.id)}" data-tier="P1" data-tip="${s.enabled ? "已启用监控 · 点击暂停" : "已暂停 · 点击启用"}" aria-label="启停源头">●</button>
+            </div>
+          </div>
+        `).join("")}
+      </div>
+    `;
+  }).join("");
+
+  // Channel Ops Drawer
+  $("#btn-ops-queue").setAttribute("aria-pressed", String(S.chOpsTab === "queue"));
+  $("#btn-ops-waf").setAttribute("aria-pressed", String(S.chOpsTab === "waf"));
+  $("#btn-ops-rules").setAttribute("aria-pressed", String(S.chOpsTab === "rules"));
+  $("#ops-view-queue").hidden = S.chOpsTab !== "queue";
+  $("#ops-view-waf").hidden = S.chOpsTab !== "waf";
+  $("#ops-view-rules").hidden = S.chOpsTab !== "rules";
+
+  $("#ops-view-queue").innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+      <span class="badge ${S.channelOps.queueRunning ? "green" : "muted"}">${S.channelOps.queueRunning ? "队列运行中" : "队列已暂停"}</span>
+      <button type="button" class="btn btn-sm" data-action="ch-queue-toggle" data-tier="P2">${S.channelOps.queueRunning ? "暂停队列" : "恢复队列"}</button>
+    </div>
+    ${S.channelOps.checkpoints.map((cp) => `
+      <div class="card" style="padding:8px 10px;margin-bottom:6px">
+        <div style="display:flex;justify-content:space-between"><strong style="font-size:12px">${esc(cp.source)}</strong><span class="badge ${cp.status.includes("WAF") ? "red" : "blue"}">${esc(cp.status)}</span></div>
+        <div class="mono" style="font-size:11px;color:var(--cr-text-muted);margin-top:3px">已扫 ${cp.scanned} · 新增 ${cp.inserted} · 间隔 ${cp.interval}</div>
+      </div>
+    `).join("")}
+  `;
+  $("#ops-view-waf").innerHTML = S.channelOps.wafProfiles.map((w) => `
+    <div class="card" style="padding:9px 10px;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;gap:8px">
+      <div><div class="mono" style="font-size:12px;font-weight:600">${esc(w.domain)}</div><span class="badge ${w.level.startsWith("L2") ? "red" : "green"}">${esc(w.level)}</span></div>
+      <button type="button" class="btn btn-sm ${w.headless ? "active-seg" : ""}" data-action="ch-waf-toggle-headless" data-domain="${esc(w.domain)}" data-tier="P2" data-tip="切换 HTTP 直连 / 无头浏览器穿透">${w.headless ? "无头穿透" : "HTTP 直连"}</button>
+    </div>
+  `).join("");
+  $("#ops-rules-list").innerHTML = S.channelOps.noiseRules.map((r) => `<span class="badge red">过滤: ${esc(r)}</span>`).join("");
+
+  // Channel Inspector Drawer
+  const insp = S.channelSources.find((s) => s.id === S.inspectSourceId) || S.channelSources[0];
+  if (insp) {
+    $("#ci-title").textContent = insp.name;
+    $("#ci-domain").textContent = `${insp.domain} · ${insp.statusText}`;
+    $("#ci-list").innerHTML = insp.channels.map((ch) => `
+      <div class="card" style="padding:9px 10px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+          <strong style="font-size:12px">${esc(ch.name)}</strong>
+          <button type="button" class="btn btn-sm ${ch.keep ? "active-seg" : ""}" data-action="ch-channel-toggle-keep" data-ch-id="${esc(ch.id)}" data-tier="P1" data-tip="控制该子栏目是否纳入增量抓取">${ch.keep ? "已挂载" : "已忽略"}</button>
+        </div>
+        <div class="mono" style="font-size:10.5px;color:var(--cr-text-muted);margin-top:3px">角色: ${esc(ch.role)} · 优先级 ${ch.priority} · ${esc(ch.renderMode)}</div>
+        <div style="font-size:11.5px;color:var(--cr-text-secondary);margin-top:4px">样本：${esc(ch.samples.join(" / "))}</div>
+      </div>
+    `).join("");
+  }
+}
+
+function renderIngest() {
+  const pendingChecks = S.stagedChecks.filter((c) => c.status === "PENDING").length;
+  $("#ing-step2-badge").textContent = String(pendingChecks);
+  $("#ing-step2-badge").hidden = pendingChecks === 0;
+
+  [1, 2, 3].forEach((n) => {
+    const b = $(`#step-btn-${n}`);
+    if (S.ingStep === n) b.setAttribute("aria-current", "step");
+    else b.removeAttribute("aria-current");
+    $(`#ing-view-${n}`).hidden = S.ingStep !== n;
+  });
+
+  const priBtn = $("#btn-ing-primary");
+  if (S.ingStep === 1) {
+    priBtn.textContent = "解析校验 →";
+    priBtn.dataset.tip = "解析已选来源文档，并在入库前进入 OCR 与原件 1:1 校验闸门";
+  } else if (S.ingStep === 2) {
+    priBtn.textContent = pendingChecks > 0 ? `签放写库 (余${pendingChecks}项)` : "签放并正式入库";
+    priBtn.dataset.tip = pendingChecks > 0 ? "仍有未核验 OCR 差异项，点击将提示确认或继续核对" : "全部差异已核验通过，立即写入永久知识库并更新索引";
+  } else {
+    priBtn.textContent = "继续导入";
+    priBtn.dataset.tip = "返回步骤①导入下一批文档";
+  }
+
+  // Step 1 UI
+  const repBanner = $("#ing-replace-banner");
+  if (S.replaceDocId) {
+    const oldDoc = S.docs.find((d) => d.doc_id === S.replaceDocId);
+    repBanner.hidden = false;
+    $("#ing-replace-text").textContent = `换版替旧模式：入库通过后将自动把《${oldDoc ? oldDoc.title : S.replaceDocId}》置为已废止并点亮关联笔记黄灯`;
+  } else {
+    repBanner.hidden = true;
+  }
+
+  ["files", "folder", "paths", "channel"].forEach((k) => {
+    $(`#btn-isrc-${k}`).setAttribute("aria-pressed", String(S.ingSrcTab === k));
+    $(`#isrc-panel-${k}`).hidden = S.ingSrcTab !== k;
+  });
+  $("#ing-push-cnt").textContent = String(S.channelPushQueue.length);
+  $("#btn-pol-smart").classList.toggle("active-seg", S.ingPolicy === "smart");
+  $("#btn-pol-strict").classList.toggle("active-seg", S.ingPolicy === "strict");
+
+  $("#ing-file-chips").innerHTML = S.stagedFiles.length
+    ? S.stagedFiles.map((f) => `<span class="file-chip"><span>${esc(f.name)}</span><span class="mono" style="color:var(--cr-text-muted)">${esc(f.size)}</span><button type="button" class="icon-btn icon-btn-sm" data-action="ing-remove-file" data-id="${esc(f.id)}" data-tier="P2" data-tip="移除此文件" aria-label="移除文件">×</button></span>`).join("")
+    : `<span style="font-size:11.5px;color:var(--cr-text-muted)">尚未添加本地文件</span>`;
+
+  $("#ing-folder-summary").textContent = S.ingFolderLabel || "尚未选择目录（支持递归扫描子目录内全部 PDF / Word / Excel）";
+
+  $("#ing-channel-queue").innerHTML = S.channelPushQueue.length
+    ? S.channelPushQueue.map((p) => `
+        <div class="doc-row" style="border:1px solid var(--cr-border-subtle);border-radius:8px;margin-bottom:6px">
+          <div class="doc-main">
+            <div style="font-weight:600;font-size:12.5px">${esc(p.title)}</div>
+            <div class="mono" style="font-size:11px;color:var(--cr-text-muted)">${esc(p.docNo)} · 来自渠道库：${esc(p.source)}</div>
+          </div>
+          <button type="button" class="icon-btn icon-btn-sm" data-action="ing-remove-push" data-id="${esc(p.id)}" data-tier="P2" data-tip="移出待入库队列" aria-label="移除">×</button>
+        </div>
+      `).join("")
+    : `<div class="card" style="text-align:center;color:var(--cr-text-muted)">暂无渠道库推送文档。<button type="button" class="btn btn-sm btn-tonal" data-goto="channels" data-tier="P1" style="margin-left:8px">去渠道库挑选</button></div>`;
+
+  const role = $("#ing-role").value;
+  $("#ing-ent-label").textContent = role === "CORP_ACTIVE_RULE" ? "归属企业（必选）" : "归属企业（可选）";
+  $("#ing-ent").innerHTML = `<option value="">— 不绑定企业 —</option>` + S.enterprises.map((e) => `<option value="${esc(e.enterprise_id)}">${esc(e.enterprise_name)}</option>`).join("");
+  if (role === "CORP_ACTIVE_RULE") $("#ing-ent").value = activeEnterprise().enterprise_id;
+
+  // Step 2: Pre-ingest OCR Verification Gate
+  $("#ing-gate-summary").textContent = S.ingPolicy === "strict"
+    ? `逐页精校模式 · 待人工确认 ${pendingChecks} 处`
+    : `智能闸门 · 自动比对通过 39 页 · 拦截待核验 ${pendingChecks} 处`;
+  $("#btn-ing-gfilter").textContent = S.ingGateOnlyPending ? `仅待核验 (${pendingChecks})` : `全部 (${S.stagedChecks.length})`;
+  $("#btn-ing-gfilter").classList.toggle("active-seg", S.ingGateOnlyPending);
+  $("#btn-ing-diffmode").textContent = S.ingDiffOverlay ? "并排对照" : "叠图比对";
+  $("#btn-ing-diffmode").classList.toggle("active-seg", S.ingDiffOverlay);
+  $("#btn-ing-right-toggle").setAttribute("aria-pressed", String(S.ingRightOpen));
+  $("#btn-ing-right-toggle").dataset.tip = S.ingRightOpen ? "收起右侧校对栏" : "展开右侧校对栏";
+  $("#ing-right-pane").hidden = !S.ingRightOpen;
+  $("#ing-resizer").hidden = !S.ingRightOpen;
+  $("#ing-right-pane").style.width = `${S.ingRightWidth}px`;
+
+  const list = S.ingGateOnlyPending ? S.stagedChecks.filter((c) => c.status === "PENDING") : S.stagedChecks;
+  if (!list.length) {
+    $("#ing-check-queue").innerHTML = `<div class="card" style="width:100%;text-align:center;color:var(--cr-green-text)">全部拦截差异已核验通过！请点击右上角「签放并正式入库」写入永久知识库。</div>`;
+    $("#ing-diag-banner").innerHTML = `<span>当前无待核验差异项，已满足 100% 准确入库条件。</span>`;
+    $("#ing-left-visual").innerHTML = "";
+    $("#ing-overlays-box").innerHTML = "";
+    $("#ing-patch-input").value = "";
+  } else {
+    const cur = list.find((c) => c.id === S.selectedCheckId) || list[0];
+    S.selectedCheckId = cur.id;
+    $("#ing-check-queue").innerHTML = list.map((c) => `
+      <button type="button" class="ocr-chip" data-action="ing-select-check" data-id="${esc(c.id)}" data-tier="P1" aria-pressed="${c.id === cur.id}">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;margin-bottom:2px">
+          <strong style="font-size:11.5px">${esc(c.id)} · P.${c.pageNo}</strong>
+          <span class="badge ${c.status === "PENDING" ? "amber" : "green"}">${c.status === "PENDING" ? "待核验" : "已通过"}</span>
+        </div>
+        <div style="font-size:11.5px;color:var(--cr-text-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(c.reason)}</div>
+      </button>
+    `).join("");
+
+    $("#ing-diag-banner").innerHTML = `
+      <div><strong>${esc(cur.docTitle)}</strong> · ${esc(cur.reason)}：${esc(cur.detail)}</div>
+      <div class="mono">置信度 ${(cur.confidence * 100).toFixed(0)}% · bbox [${cur.bbox.join(", ")}]</div>
+    `;
+    $("#ing-page-tag").textContent = `P.${cur.pageNo}`;
+    $("#btn-ing-ftext").classList.toggle("active-seg", cur.fixMode === "TEXT_FIX");
+    $("#btn-ing-fimg").classList.toggle("active-seg", cur.fixMode === "IMAGE_TO_TEXT");
+
+    const overlaySvg = S.ingDiffOverlay
+      ? `<rect x="26" y="54" width="326" height="46" fill="rgba(11,87,208,.18)" stroke="#0b57d0" stroke-width="1.8"/><text x="34" y="114" font-size="9.5" fill="#0b57d0" font-weight="700">叠图透视模式：蓝框为 OCR 识别文字投影，红框为原件轮廓差异</text>`
+      : "";
+    $("#ing-left-visual").innerHTML = `
+      <svg viewBox="0 0 380 185" width="100%" style="background:#f8fafd;border:1px solid var(--cr-border-subtle);border-radius:7px" aria-label="原件扫描与OCR差异切片">
+        <rect x="14" y="12" width="352" height="160" fill="#fff" stroke="#c4c7c5"/>
+        <text x="26" y="34" font-size="11" fill="#444746">${esc(cur.docTitle)} — 第 ${cur.pageNo} 页原件</text>
+        <line x1="26" y1="42" x2="354" y2="42" stroke="#e1e3e1"/>
+        <rect x="26" y="54" width="326" height="46" fill="#fce8e6" stroke="#d93025" stroke-width="1.5" stroke-dasharray="5 3"/>
+        <text x="34" y="72" font-size="10.5" font-weight="700" fill="#b3261e">入库前差异拦截区 (未去章原图切片)</text>
+        <text x="34" y="90" font-size="10" fill="#1f1f1f">${esc(cur.text.slice(0, 34))}...</text>
+        <circle cx="312" cy="76" r="18" fill="none" stroke="rgba(217,48,37,.45)" stroke-width="2"/>
+        <text x="312" y="80" font-size="8.5" text-anchor="middle" fill="rgba(217,48,37,.75)">受控章</text>
+        ${overlaySvg}
+        <text x="26" y="146" font-size="10" fill="#747775">原件与 OCR 像素/字符级比对引擎 · bbox [${cur.bbox.join(", ")}]</text>
+      </svg>
+    `;
+    $("#ing-overlays-box").innerHTML = cur.overlays.map((o) => `
+      <div class="overlay-box ${esc(o.level)}">
+        <div style="display:flex;justify-content:space-between;font-size:10.5px;margin-bottom:2px"><span class="mono">conf ${(o.conf * 100).toFixed(0)}%</span><span>${o.level === "high" ? "比对一致" : o.level === "mid" ? "疑似差异" : "差异拦截"}</span></div>
+        <div>${esc(o.text)}</div>
+      </div>
+    `).join("");
+    $("#ing-patch-input").value = cur.text;
+  }
+
+  // Step 3 receipt
+  $("#ing-commit-meta").textContent = S.lastCommitMeta || "共 42 页（39 页自动通过 + 3 页人工精校修正） · 峰值显存 1842 MB（空闲已释放至 0.0 MB）";
+}
+
+function renderDocs() {
+  const ent = activeEnterprise();
+  const actCnt = S.docs.filter((d) => d.is_enabled && d.status !== "SUPERSEDED").length;
+  const inactCnt = S.docs.length - actCnt;
+  $("#cnt-docs-all").textContent = String(S.docs.length);
+  $("#cnt-docs-active").textContent = String(actCnt);
+  $("#cnt-docs-inactive").textContent = String(inactCnt);
+  $("#triage-all").setAttribute("aria-pressed", String(S.docsTriage === "all"));
+  $("#triage-active").setAttribute("aria-pressed", String(S.docsTriage === "active"));
+  $("#triage-inactive").setAttribute("aria-pressed", String(S.docsTriage === "inactive"));
+  $("#btn-docs-ent-scope").textContent = S.docsEntOnly ? "仅本厂" : "全企业";
+  $("#btn-docs-ent-scope").classList.toggle("active-seg", S.docsEntOnly);
+
+  const kw = S.docsSearch.trim().toLowerCase();
+  const rows = S.docs.filter((d) => {
+    if (S.docsTriage === "active" && (!d.is_enabled || d.status === "SUPERSEDED")) return false;
+    if (S.docsTriage === "inactive" && d.is_enabled && d.status !== "SUPERSEDED") return false;
+    if (S.docsRole && d.doc_role !== S.docsRole) return false;
+    if (S.docsGenre && d.genre_adapter !== S.docsGenre) return false;
+    if (S.docsEntOnly && d.enterprise_id && d.enterprise_id !== ent.enterprise_id) return false;
+    if (kw && ![d.title, d.norm_std_code, d.doc_id].some((v) => String(v || "").toLowerCase().includes(kw))) return false;
+    return true;
+  });
+
+  $("#docs-list-box").innerHTML = rows.length ? rows.map((d) => {
+    const isSup = d.status === "SUPERSEDED";
+    const badges = [
+      isSup ? `<span class="badge muted">已替旧</span>` : (d.is_enabled ? `<span class="badge green">现行启用</span>` : `<span class="badge muted">已停用</span>`),
+      d.ocr_verified ? `<span class="badge blue">已校验入库</span>` : "",
+      d.enterprise_id ? `<span class="badge purple">企业制度</span>` : ""
+    ].join("");
+    return `
+      <div class="doc-row ${d.doc_id === S.selectedDocId ? "selected" : ""}" role="listitem">
+        <div class="doc-main">
+          <div class="doc-line1"><span class="${isSup ? "strike" : ""}">${esc(d.title)}</span>${badges}</div>
+          <div class="doc-line2 mono">${esc(d.norm_std_code)} · ${esc(d.region_code)}</div>
+        </div>
+        <button type="button" class="icon-btn icon-btn-sm" data-action="doc-select" data-id="${esc(d.doc_id)}" data-open-drawer="doc-detail-drawer" data-tier="P1" data-tip="查看详情、启停检索、换版替旧或删除" aria-label="管理文档">›</button>
+      </div>
+    `;
+  }).join("") : `<div style="padding:20px;text-align:center;color:var(--cr-text-muted)">无匹配文档</div>`;
+
+  const cur = S.docs.find((d) => d.doc_id === S.selectedDocId);
+  if (cur) {
+    $("#dd-title").textContent = cur.title;
+    $("#dd-badges").innerHTML = `<span class="badge ${cur.status === "SUPERSEDED" ? "muted" : cur.is_enabled ? "green" : "muted"}">${cur.status === "SUPERSEDED" ? "已替旧" : cur.is_enabled ? "现行启用" : "已停用"}</span><span class="badge blue">入库已校验</span>`;
+    const ownerEnt = cur.enterprise_id ? (S.enterprises.find((e) => e.enterprise_id === cur.enterprise_id)?.enterprise_name || cur.enterprise_id) : "全企业通用";
+    $("#dd-kv").innerHTML = `<div class="kv-k">标准/文号</div><div class="mono">${esc(cur.norm_std_code)}</div><div class="kv-k">文档角色</div><div>${esc(cur.doc_role)}</div><div class="kv-k">体裁适配</div><div>${esc(cur.genre_adapter)}</div><div class="kv-k">效力层级</div><div>${esc(cur.authority_tier)}</div><div class="kv-k">归属范围</div><div>${esc(ownerEnt)} (${esc(cur.region_code)})</div>`;
+    $("#dd-btn-toggle").textContent = cur.is_enabled ? "停用检索" : "恢复启用";
+    $("#cd-doc-msg").textContent = `即将物理删除《${cur.title}》(${cur.norm_std_code}) 并写入墓碑保护。历史聊天蓝字深链点击后将安全降级提示。`;
+  }
+}
+
+function renderReaderToc(docId) {
+  const nodes = getDocOutline(docId);
+  const maxLevel = nodes.reduce((m, n) => Math.max(m, n.level || 1), 1);
+  const hasChildrenSet = new Set(nodes.filter((n) => n.parent).map((n) => n.parent));
+  $("#toc-depth-badge").textContent = maxLevel === 1 ? "OCR 1 级平铺" : `OCR ${maxLevel} 级目录`;
+  $("#toc-count-meta").textContent = `${nodes.length} 节点`;
+  const toggleAllBtn = $("#btn-toc-toggle-all");
+  toggleAllBtn.hidden = maxLevel <= 1;
+  const allCollapsed = hasChildrenSet.size > 0 && [...hasChildrenSet].every((id) => S.tocCollapsed.has(id));
+  toggleAllBtn.dataset.tip = allCollapsed ? "展开全部章节" : "收起全部章节";
+
+  const kw = S.tocSearch.trim().toLowerCase();
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const visibleNodes = kw ? (() => {
+    const keep = new Set();
+    nodes.forEach((n) => {
+      if (`${n.code} ${n.title}`.toLowerCase().includes(kw)) {
+        keep.add(n.id);
+        let p = n.parent;
+        while (p) { keep.add(p); p = byId.get(p)?.parent || null; }
+      }
+    });
+    return nodes.filter((n) => keep.has(n.id));
+  })() : nodes.filter((n) => {
+    let p = n.parent;
+    while (p) { if (S.tocCollapsed.has(p)) return false; p = byId.get(p)?.parent || null; }
+    return true;
+  });
+
+  $("#toc-tree-box").innerHTML = visibleNodes.length ? visibleNodes.map((n) => {
+    const hasKids = hasChildrenSet.has(n.id);
+    const isCollapsed = S.tocCollapsed.has(n.id);
+    const isActive = n.id === S.activeTocNodeId;
+    return `
+      <div class="toc-row lvl-${n.level} ${isActive ? "active" : ""}" style="padding-left:${(Math.max(1, n.level) - 1) * 14 + 4}px" role="treeitem" aria-selected="${isActive}">
+        ${hasKids ? `<button type="button" class="toc-toggle-btn" data-action="toc-toggle-node" data-node-id="${esc(n.id)}" data-tier="P2" aria-label="${isCollapsed ? "展开" : "收起"}">${isCollapsed ? "▸" : "▾"}</button>` : `<span class="toc-leaf-spacer" aria-hidden="true"></span>`}
+        <button type="button" class="toc-jump-btn" data-action="toc-jump" data-node-id="${esc(n.id)}" data-tier="P1" data-tip="${esc(n.code)} ${esc(n.title)} (第 ${n.page_no} 页)">
+          <span class="toc-label"><span class="toc-code mono">${esc(n.code)}</span>${esc(n.title)}</span>
+          <span class="toc-right">${n.mandatory ? `<span class="toc-mand" data-tip="强制性条文（原件黑体加粗，必须严格执行）">强条</span>` : ""}<span class="toc-page mono">P.${n.page_no}</span></span>
+        </button>
+      </div>
+    `;
+  }).join("") : `<div style="padding:12px;text-align:center;font-size:12px;color:var(--cr-text-muted)">无匹配目录节点</div>`;
+}
+
+function renderReader() {
+  const bcBanner = $("#reader-bc-banner");
+  bcBanner.hidden = !S.readerBcMsg;
+  if (S.readerBcMsg) $("#reader-bc-text").textContent = S.readerBcMsg;
+
+  const tombCard = $("#reader-tombstone-card");
+  const slot = $("#reader-pdf-slot");
+  const slotNext = $("#reader-pdf-slot-next");
+  if (S.readerTombstone) {
+    tombCard.hidden = false;
+    slot.hidden = true;
+    slotNext.hidden = true;
+    $("#reader-tombstone-msg").textContent = S.readerTombstone;
+    $("#reader-side-pane").hidden = true;
+    $("#reader-resizer").hidden = true;
+    return;
+  }
+
+  tombCard.hidden = true;
+  slot.hidden = false;
+  const c = S.clauses[S.currentClauseId] || Object.values(S.clauses)[0];
+  S.currentClauseId = c.clause_id;
+
+  const tocNode = S.activeTocPreview && S.activeTocPreview.doc_id === c.doc_id ? S.activeTocPreview.node : null;
+  const displayUri = tocNode ? tocNode.anchor_uri : c.anchor_uri;
+  const displayHumanRef = tocNode ? `《${c.doc_title}》${tocNode.code}` : (c.human_ref || c.doc_title);
+  const displayPath = tocNode ? `${c.norm_std_code} > ${tocNode.code} ${tocNode.title}` : c.clause_path;
+  const displayBody = tocNode ? (tocNode.excerpt || `${tocNode.code} ${tocNode.title}`) : c.body_text;
+  const displayMandatory = tocNode ? Boolean(tocNode.mandatory) : c.is_mandatory_bold;
+  const displayExpl = tocNode ? (tocNode.explanation_text || "") : (c.explanation_text || "");
+
+  $("#reader-uri-input").value = displayHumanRef;
+  $("#reader-uri-input").dataset.tip = `内部锚点: ${displayUri}`;
+  $("#reader-page-label").textContent = `${S.readerPage}/${c.total_pages}`;
+  $("#btn-reader-mute").classList.toggle("active-seg", c.is_muted);
+  $("#btn-reader-mute").dataset.tip = c.is_muted ? "已屏蔽此条款 · 点击恢复参与检索" : "屏蔽此噪音条款（后续检索将跳过）";
+  $("#btn-reader-pane").setAttribute("aria-pressed", String(S.readerPaneOpen));
+  $("#btn-reader-pane").dataset.tip = S.readerPaneOpen ? "收起右侧目录与条款栏" : "展开右侧目录与条款栏";
+  $("#btn-reader-hotfix").setAttribute("aria-pressed", String(S.readerHotfixOpen));
+  $("#reader-side-pane").hidden = !S.readerPaneOpen;
+  $("#reader-resizer").hidden = !S.readerPaneOpen;
+
+  const rBody = $("#reader-body");
+  if (rBody && S.readerPaneOpen) {
+    const maxPaneW = Math.max(180, rBody.clientWidth - 200);
+    $("#reader-side-pane").style.width = `${Math.max(180, Math.min(S.readerSideWidth, maxPaneW))}px`;
+  }
+  $("#btn-reader-scroll").textContent = S.readerContinuous ? "连续" : "单页";
+  $("#btn-reader-fit").classList.toggle("active-seg", S.readerAutoFit);
+
+  const cropBoxHtml = (S.readerHotfixOpen && S.hotfixMode === "IMAGE_TO_TEXT")
+    ? `<div class="crop-overlay-box" style="left:${Math.min(140, S.hotfixBbox[0] / 2)}px;top:${Math.min(180, S.hotfixBbox[1] / 2)}px;width:72%;height:76px"><span class="crop-overlay-tag mono">框图补录 [${S.hotfixBbox.join(", ")}]</span></div>` : "";
+  const redArrowSvg = `<svg class="pdf-red-arrow" viewBox="0 0 24 12" aria-label="主引用红箭头"><polygon points="0,3 14,3 14,0 24,6 14,12 14,9 0,9" fill="#d93025"/></svg>`;
+  const sibArrowSvg = `<svg class="pdf-sibling-arrow" viewBox="0 0 24 12" aria-label="次级红箭头"><polygon points="0,3 14,3 14,0 24,6 14,12 14,9 0,9" fill="#d93025"/></svg>`;
+
+  $("#reader-pdf-sheet").innerHTML = `
+    <div class="pdf-header-line mono"><span>${esc(c.norm_std_code)} · ${esc(c.doc_title)}</span><span>第 ${S.readerPage} 页</span></div>
+    <div style="font-size:12px;color:var(--cr-text-muted);margin-bottom:10px">${esc(displayPath)}</div>
+    <div class="pdf-clause-block active-clause ${displayMandatory ? "mandatory" : ""}">
+      ${redArrowSvg}
+      <button type="button" class="icon-btn icon-btn-sm clause-edit-btn" data-action="reader-toggle-hotfix" data-tier="P1" data-tip="原地纠错热修：修改错别字或框选误切图片补录" aria-label="纠错热修">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M11.6 2.4a1.4 1.4 0 0 1 2 2L5.5 12.5 2.5 13.5l1-3 8.1-8.1Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+      </button>
+      <div style="font-size:13.5px;line-height:1.65">${displayMandatory ? `<strong>${esc(displayBody)}</strong>` : esc(displayBody)}</div>
+      ${!tocNode && c.is_muted ? `<div style="margin-top:6px"><span class="badge muted">已屏蔽检索</span></div>` : ""}
+    </div>
+    <div class="pdf-clause-block">${sibArrowSvg}<div style="font-size:13px;line-height:1.6;color:var(--cr-text-secondary)">${esc(c.sibling_text)}</div></div>
+    ${displayExpl.trim() ? `<div style="margin-top:14px;padding-top:10px;border-top:1px dashed var(--cr-border-subtle);font-size:11.5px;color:var(--cr-text-muted)">${esc(displayExpl)}</div>` : ""}
+    ${cropBoxHtml}
+  `;
+
+  slotNext.hidden = !S.readerContinuous;
+  if (S.readerContinuous) {
+    $("#reader-pdf-sheet-next").innerHTML = `<div class="pdf-header-line mono"><span>${esc(c.norm_std_code)} · 邻页预览</span><span>第 ${Math.min(c.total_pages, S.readerPage + 1)} 页</span></div><p style="font-size:12.5px;color:var(--cr-text-secondary)">（连续瀑布流模式自动渲染邻页画布。）</p>`;
+  }
+
+  $("#reader-side-tabs").hidden = S.readerHotfixOpen;
+  $("#btn-rtab-toc").setAttribute("aria-pressed", String(S.readerSideTab === "toc"));
+  $("#btn-rtab-detail").setAttribute("aria-pressed", String(S.readerSideTab === "detail"));
+  $("#reader-toc-view").hidden = S.readerHotfixOpen || S.readerSideTab !== "toc";
+  $("#reader-context-view").hidden = S.readerHotfixOpen || S.readerSideTab !== "detail";
+  $("#reader-hotfix-form").hidden = !S.readerHotfixOpen;
+
+  if (!S.readerHotfixOpen) {
+    renderReaderToc(c.doc_id);
+    $("#rc-badges").innerHTML = `<span class="badge blue mono">${esc(c.norm_std_code)}</span><span class="badge ${c.validity_status === "ACTIVE" ? "green" : "muted"}">${c.validity_status === "ACTIVE" ? "现行有效" : "已替旧"}</span>${displayMandatory ? `<span class="badge red">强制性条文</span>` : ""}`;
+    $("#rc-path").textContent = displayPath;
+    $("#rc-body").textContent = displayBody;
+    $("#rc-expl-wrap").hidden = !displayExpl.trim();
+    $("#rc-expl").textContent = displayExpl;
+    $("#rc-xrefs").innerHTML = c.cross_ref_uris.map((cid) => {
+      const target = S.clauses[cid];
+      return target ? `<button type="button" class="btn btn-sm btn-tonal" data-action="reader-jump-clause" data-id="${esc(cid)}" data-tier="P1" data-tip="无刷新跳至 ${esc(target.human_ref)}">${esc(target.human_ref)} ↗</button>` : "";
+    }).join("");
+    const linked = S.notes.filter((n) => (n.bookmarked_uris || []).includes(c.anchor_uri));
+    $("#rc-notes").innerHTML = linked.length ? linked.map((n) => `<div style="padding:6px 8px;border-radius:6px;background:var(--cr-bg-tonal);margin-bottom:4px">${esc(n.note_content)}</div>`).join("") : `<span style="color:var(--cr-text-muted)">暂无关联书签笔记</span>`;
+  } else {
+    $("#hf-anchor-lbl").textContent = displayHumanRef;
+    $("#hf-btn-text").classList.toggle("active-seg", S.hotfixMode === "TEXT_FIX");
+    $("#hf-btn-img").classList.toggle("active-seg", S.hotfixMode === "IMAGE_TO_TEXT");
+    $("#hf-bbox-wrap").hidden = S.hotfixMode !== "IMAGE_TO_TEXT";
+    $("#hf-x0").value = String(S.hotfixBbox[0]);
+    $("#hf-y0").value = String(S.hotfixBbox[1]);
+    $("#hf-x1").value = String(S.hotfixBbox[2]);
+    $("#hf-y1").value = String(S.hotfixBbox[3]);
+    if (!$("#hf-patched-text").dataset.dirty) $("#hf-patched-text").value = c.body_text;
+  }
+  requestAnimationFrame(applyPdfScale);
+}
+
+function applyPdfScale() {
+  if (S.place !== "reader" || S.readerTombstone) return;
+  const vp = $("#reader-pdf-viewport");
+  const slot = $("#reader-pdf-slot");
+  const slotNext = $("#reader-pdf-slot-next");
+  const sheet = $("#reader-pdf-sheet");
+  const sheetNext = $("#reader-pdf-sheet-next");
+  if (!vp || !slot || !sheet || slot.hidden) return;
+  const availW = Math.max(160, vp.clientWidth - 24);
+  const fitPct = Math.max(35, Math.min(100, Math.floor((availW / 640) * 100)));
+  if (S.readerAutoFit) S.readerZoom = fitPct;
+  const scale = S.readerZoom / 100;
+  sheet.style.transform = `scale(${scale})`;
+  slot.style.width = `${Math.round(640 * scale)}px`;
+  slot.style.height = `${Math.round(sheet.offsetHeight * scale)}px`;
+  if (!slotNext.hidden) {
+    sheetNext.style.transform = `scale(${scale})`;
+    slotNext.style.width = `${Math.round(640 * scale)}px`;
+    slotNext.style.height = `${Math.round(sheetNext.offsetHeight * scale)}px`;
+  }
+  $("#reader-zoom-label").textContent = S.readerAutoFit ? `${S.readerZoom}%` : `${S.readerZoom}%`;
+  $("#btn-reader-fit").classList.toggle("active-seg", S.readerAutoFit);
+}
+
+function renderNotes() {
+  $("#nf-scope-all").classList.toggle("active-seg", S.notesScope === "all");
+  $("#nf-scope-ent").classList.toggle("active-seg", S.notesScope === "ENTERPRISE_PRIVATE");
+  $("#nf-scope-personal").classList.toggle("active-seg", S.notesScope === "PERSONAL_GENERAL");
+  $("#nf-st-all").classList.toggle("active-seg", S.notesStatus === "all");
+  $("#nf-st-todo").classList.toggle("active-seg", S.notesStatus === "OPEN_TODO");
+  $("#nf-st-alert").classList.toggle("active-seg", S.notesStatus === "alert");
+
+  const ent = activeEnterprise();
+  const list = S.notes.filter((n) => {
+    if (S.notesScope !== "all" && n.scope_type !== S.notesScope) return false;
+    if (S.notesStatus === "OPEN_TODO" && n.todo_status !== "OPEN_TODO") return false;
+    if (S.notesStatus === "alert" && !n.has_doc_change_alert) return false;
+    if (n.scope_type === "ENTERPRISE_PRIVATE" && n.enterprise_id && n.enterprise_id !== ent.enterprise_id) return false;
+    return true;
+  }).sort((a, b) => Number(b.has_doc_change_alert) - Number(a.has_doc_change_alert));
+
+  $("#notes-list-box").innerHTML = list.length ? list.map((n) => `
+    <article class="note-card ${n.has_doc_change_alert ? "alert" : ""}">
+      ${n.has_doc_change_alert ? `<div class="note-alert-strip"><span><strong>关联文档变动提醒：</strong>${esc(n.change_alert_hint)}</span><button type="button" class="btn btn-sm" data-action="note-ack-alert" data-id="${esc(n.note_id)}" data-tier="P1" data-tip="确认已完成换版复核并消除黄灯（可撤销）">已复核</button></div>` : ""}
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:7px">
+        <div style="display:flex;gap:6px;align-items:center">
+          <span class="badge ${n.scope_type === "ENTERPRISE_PRIVATE" ? "blue" : "green"}">${n.scope_type === "ENTERPRISE_PRIVATE" ? "企业私有" : "个人通用"}</span>
+          <span class="badge ${n.todo_status === "OPEN_TODO" ? "amber" : n.todo_status === "DONE" ? "green" : "muted"}">${formatTodoStatus(n.todo_status)}</span>
+          <span class="mono" style="font-size:11px;color:var(--cr-text-muted)">${esc(n.updated_at)}</span>
+        </div>
+        <div style="display:flex;gap:5px">
+          <button type="button" class="icon-btn icon-btn-sm ${n.todo_status === "DONE" ? "icon-btn-done" : ""}" data-action="note-toggle-todo" data-id="${esc(n.note_id)}" data-tier="P1" data-tip="${n.todo_status === "DONE" ? "已完成 · 点击重开待办" : "标记为已完成"}" aria-label="切换待办状态"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3.2 8.4 6.5 11.6 13 4.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          <button type="button" class="icon-btn icon-btn-sm" data-action="note-edit" data-id="${esc(n.note_id)}" data-open-drawer="note-drawer" data-tier="P1" data-tip="编辑笔记与关联书签" aria-label="编辑笔记"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M11.6 2.4a1.4 1.4 0 0 1 2 2L5.5 12.5 2.5 13.5l1-3 8.1-8.1Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg></button>
+        </div>
+      </div>
+      <p style="margin:0 0 8px;font-size:13px">${esc(n.note_content)}</p>
+      <div style="display:flex;flex-wrap:wrap;gap:6px">${(n.bookmarked_uris || []).map((u) => `<button type="button" class="btn btn-sm btn-tonal" data-action="note-jump-reader" data-uri="${esc(u)}" data-tier="P1" data-tip="内部锚点: ${esc(u)}">${esc(formatAnchorHuman(u))} ↗</button>`).join("")}</div>
+    </article>
+  `).join("") : `<div class="card" style="text-align:center;color:var(--cr-text-muted)">无匹配笔记记录</div>`;
+}
+
+function renderBackup() {
+  const isPersonal = S.backupScope === "PERSONAL_GENERAL_ONLY";
+  $("#bk-opt-personal").setAttribute("aria-pressed", String(isPersonal));
+  $("#bk-opt-ent").setAttribute("aria-pressed", String(!isPersonal));
+  $("#bk-ent-select-wrap").hidden = isPersonal;
+  $("#bk-ent-select").innerHTML = `<option value="ALL">全部受审企业 (${S.enterprises.length} 家)</option>` + S.enterprises.map((e) => `<option value="${esc(e.enterprise_id)}">${esc(e.enterprise_name)}</option>`).join("");
+  $("#bk-receipt").hidden = !S.backupReceipt;
+  if (S.backupReceipt) $("#bk-receipt").innerHTML = S.backupReceipt;
+}
+
+function renderEnterpriseDrawer() {
+  $("#ent-list-box").innerHTML = S.enterprises.map((e) => `
+    <div class="card" style="padding:9px 10px;border-color:${e.is_active ? "var(--cr-primary)" : "var(--cr-border-subtle)"};background:${e.is_active ? "#f3f7ff" : "#fff"}">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+        <div><strong style="font-size:12.5px">${esc(e.enterprise_name)}</strong><div class="mono" style="font-size:11px;color:var(--cr-text-muted)">${esc(e.region_code)} · ${esc(e.industry_tag)}</div></div>
+        ${e.is_active ? `<span class="badge green">已激活</span>` : `<button type="button" class="btn btn-sm btn-tonal" data-action="ent-activate" data-id="${esc(e.enterprise_id)}" data-tier="P1">激活</button>`}
+      </div>
+    </div>
+  `).join("");
+}
+
+function commitStagedIngest() {
+  const role = $("#ing-role").value;
+  const adapter = $("#ing-adapter").value === "AUTO" ? "NAT_STANDARD" : $("#ing-adapter").value;
+  const tier = $("#ing-tier").value;
+  const entId = role === "CORP_ACTIVE_RULE" ? ($("#ing-ent").value || activeEnterprise().enterprise_id) : null;
+  if (S.replaceDocId) {
+    const oldDoc = S.docs.find((d) => d.doc_id === S.replaceDocId);
+    if (oldDoc) {
+      oldDoc.status = "SUPERSEDED";
+      oldDoc.is_enabled = false;
+      S.notes.forEach((n) => {
+        if (n.scope_type === "ENTERPRISE_PRIVATE") {
+          n.has_doc_change_alert = true;
+          n.change_alert_hint = `关联法源《${oldDoc.title}》已被新版替换，请复核本条笔记`;
+        }
+      });
+    }
+  }
+  const titleFromPush = S.channelPushQueue[0]?.title;
+  const titleFromFile = S.stagedFiles[0]?.name?.replace(/\.[^.]+$/, "");
+  const title = titleFromPush || titleFromFile || "新校验入库合规规范";
+  const newId = `DOC-NEW-${100 + S.docs.length}`;
+  S.docs.unshift({
+    doc_id: newId, title, norm_std_code: S.channelPushQueue[0]?.docNo || `STD-2026-${S.docs.length + 1}`,
+    doc_role: role, genre_adapter: adapter, authority_tier: tier,
+    enterprise_id: entId, region_code: $("#ing-region").value || "CN",
+    ocr_verified: true, status: "ACTIVE", is_enabled: true, default_clause: "CL-GB50016-321"
+  });
+  S.channelFeed.forEach((f) => { if (f.title === title) f.inKb = true; });
+  S.channelRegistry.forEach((r) => { if (r.docNo === S.channelPushQueue[0]?.docNo) r.localDocId = newId; });
+  S.lastCommittedDocId = newId;
+  S.lastCommitMeta = `已入库《${title}》· 42 页 100% 完成入库前 OCR 原件校验 · 峰值显存 1842 MB (空闲已释放至 0.0 MB)`;
+  S.channelPushQueue = [];
+  S.stagedChecks.forEach((c) => { c.status = "VERIFIED"; });
+  S.replaceDocId = null;
+  S.ingStep = 3;
+  toast(`已签放并正式写入永久知识库：${title}`);
+}
+
+function renderAll() {
+  renderShell();
+  renderChannels();
+  renderIngest();
+  renderDocs();
+  renderReader();
+  renderNotes();
+  renderBackup();
+  renderEnterpriseDrawer();
+}
+
+const ACTIONS = {
+  "sim-agent-deeplink": () => {
+    const ids = Object.keys(S.clauses);
+    S.simCycle = (S.simCycle + 1) % ids.length;
+    const c = S.clauses[ids[S.simCycle]];
+    S.mode = "populated"; S.place = "reader"; S.currentClauseId = c.clause_id; S.readerPage = c.page_no;
+    S.readerTombstone = null; S.readerHotfixOpen = false; syncActiveTocForClause(c);
+    S.readerBcMsg = `BroadcastChannel 单实例无刷新复用 (2.4ms) · 来自 Agent 聊天蓝字引用：${c.citation_label}`;
+    closeAllDrawers(); toast(`已无刷新定位至 ${c.citation_label}`);
+  },
+  "sim-tombstone-deeplink": () => {
+    S.mode = "populated"; S.place = "reader";
+    S.readerTombstone = "您点击的引用条款（《旧版安全规程》第 2.4 条）对应的源文档已由用户手动删除，系统已安全降级保护。";
+    S.readerBcMsg = "BroadcastChannel 单实例跳页 · 命中已删除源文档墓碑";
+    closeAllDrawers();
+  },
+  "retry-load": () => { S.mode = "populated"; toast("已重新连接本地服务"); },
+  "empty-start-ingest": () => { S.mode = "populated"; S.place = "ingest"; S.ingStep = 1; },
+  "undo-last": () => { if (S.undoFn) { const fn = S.undoFn; S.undoFn = null; fn(); toast("已撤销上一步操作"); } },
+  "reset-demo": () => {
+    Object.assign(S, {
+      mode: "populated", place: "docs",
+      enterprises: structuredClone(SEED.enterprises), docs: structuredClone(SEED.docs),
+      channelFeed: structuredClone(SEED.channelFeed), channelRegistry: structuredClone(SEED.channelRegistry),
+      channelSources: structuredClone(SEED.channelSources), channelOps: structuredClone(SEED.channelOps),
+      stagedFiles: structuredClone(SEED.stagedFiles), channelPushQueue: structuredClone(SEED.channelPushQueue),
+      stagedChecks: structuredClone(SEED.stagedChecks), clauses: structuredClone(SEED.clauses),
+      notes: structuredClone(SEED.notes),
+      ingStep: 1, replaceDocId: null, readerTombstone: null, readerBcMsg: null, backupReceipt: null
+    });
+    S.tocCollapsed.clear(); syncActiveTocForClause(S.clauses["CL-GB50016-321"]);
+    closeAllDrawers(); closeAllModals(); toast("已重置全部演示数据");
+  },
+  // Channels
+  "ch-quick-fetch": () => {
+    const id = `CAND-${10 + S.channelFeed.length}`;
+    S.channelFeed.unshift({ id, title: "关于加强涉爆粉尘与甲类溶剂车间在线监测预警的指导意见", docNo: "应急厅〔2026〕102号", source: "应急管理部", date: "2026-12-25", verdict: "enforcement_priority", inKb: false });
+    S.chTab = "feed"; toast("增量抓取完成：发现 1 条最新官方部署");
+  },
+  "ch-tab-feed": () => { S.chTab = "feed"; },
+  "ch-tab-registry": () => { S.chTab = "registry"; },
+  "ch-tab-sources": () => { S.chTab = "sources"; },
+  "ch-feed-filter": (el) => { S.chVerdict = el.dataset.val || "all"; },
+  "ch-send-to-ingest": (el) => {
+    const item = S.channelFeed.find((c) => c.id === el.dataset.id);
+    if (!item) return;
+    if (!S.channelPushQueue.some((p) => p.title === item.title)) {
+      S.channelPushQueue.unshift({ id: `PUSH-${Date.now()}`, title: item.title, source: item.source, docNo: item.docNo });
+    }
+    S.place = "ingest"; S.ingStep = 1; S.ingSrcTab = "channel";
+    toast(`已送入入库工作台：${item.docNo}`);
+  },
+  "ch-mark-relevant": (el) => {
+    const item = S.channelFeed.find((c) => c.id === el.dataset.id);
+    if (!item) return;
+    const prev = item.verdict; item.verdict = "relevant_law_or_std";
+    toast("已标为有效法标", () => { item.verdict = prev; renderAll(); });
+  },
+  "ch-mark-noise": (el) => {
+    const item = S.channelFeed.find((c) => c.id === el.dataset.id);
+    if (!item) return;
+    const prev = item.verdict; item.verdict = "filtered_noise";
+    toast("已过滤为噪音公示", () => { item.verdict = prev; renderAll(); });
+  },
+  "ch-reg-only-missing": () => { S.chRegOnlyMissing = !S.chRegOnlyMissing; },
+  "ch-reg-send-ingest": (el) => {
+    const r = S.channelRegistry.find((x) => x.id === el.dataset.id);
+    if (!r) return;
+    S.channelPushQueue.unshift({ id: `PUSH-${Date.now()}`, title: r.title, source: r.authority, docNo: r.docNo });
+    S.place = "ingest"; S.ingStep = 1; S.ingSrcTab = "channel";
+    toast(`已将《${r.title}》送入入库校验台`);
+  },
+  "ch-reg-open-local": (el) => {
+    const doc = S.docs.find((d) => d.doc_id === el.dataset.docId);
+    S.place = "reader"; S.readerTombstone = null;
+    S.currentClauseId = doc?.default_clause || "CL-GB50016-321";
+    S.readerPage = S.clauses[S.currentClauseId].page_no;
+    syncActiveTocForClause(S.clauses[S.currentClauseId]);
+  },
+  "ch-src-level": (el) => { S.chSrcLevel = el.dataset.val || "all"; },
+  "ch-src-toggle-group": (el) => {
+    const v = el.dataset.val;
+    if (S.chSrcCollapsed.has(v)) S.chSrcCollapsed.delete(v); else S.chSrcCollapsed.add(v);
+  },
+  "ch-inspect-source": (el) => { S.inspectSourceId = el.dataset.id; },
+  "ch-probe-source": (el) => {
+    const s = S.channelSources.find((x) => x.id === el.dataset.id);
+    if (!s) return;
+    toast(`已探测 ${s.name}：HTTP 200 · RTT 142ms (${s.statusText})`);
+  },
+  "ch-toggle-source": (el) => {
+    const s = S.channelSources.find((x) => x.id === el.dataset.id);
+    if (!s) return;
+    const prev = s.enabled; s.enabled = !prev;
+    toast(`${s.name} 已${s.enabled ? "启用" : "暂停"}监控`, () => { s.enabled = prev; renderAll(); });
+  },
+  "ch-ops-tab": (el) => { S.chOpsTab = el.dataset.val || "queue"; },
+  "ch-queue-toggle": () => { S.channelOps.queueRunning = !S.channelOps.queueRunning; toast(S.channelOps.queueRunning ? "抓取队列已恢复" : "抓取队列已暂停"); },
+  "ch-waf-toggle-headless": (el) => {
+    const w = S.channelOps.wafProfiles.find((x) => x.domain === el.dataset.domain);
+    if (w) { w.headless = !w.headless; toast(`${w.domain} 已切换为 ${w.headless ? "无头浏览器穿透" : "HTTP 直连"}`); }
+  },
+  "ch-rule-add": () => {
+    const v = $("#ops-rule-input").value.trim();
+    if (!v) return;
+    S.channelOps.noiseRules.unshift(v);
+    $("#ops-rule-input").value = "";
+    toast(`已添加噪音过滤词：${v}`);
+  },
+  "ch-channel-toggle-keep": (el) => {
+    const s = S.channelSources.find((x) => x.id === S.inspectSourceId);
+    const ch = s?.channels.find((x) => x.id === el.dataset.chId);
+    if (!ch) return;
+    const prev = ch.keep; ch.keep = !prev;
+    toast(`栏目「${ch.name}」已${ch.keep ? "挂载" : "忽略"}`, () => { ch.keep = prev; renderAll(); });
+  },
+  "ch-channel-reaudit": () => { toast("已完成该源头子栏目重新巡检与样本抽样"); },
+  "ch-add-source": () => {
+    const name = $("#ca-name").value.trim();
+    const domain = $("#ca-domain").value.trim();
+    if (!name || !domain) return;
+    S.channelSources.push({ id: `src-custom-${Date.now()}`, name, level: $("#ca-level").value, unit: "用户自定义扩展源", domain, status: "mounted", statusText: "1栏已挂载", hasQa: false, enabled: true, channels: [{ id: `ch-c-${Date.now()}`, name: "法规公告栏", role: "policy_doc", keep: true, priority: 85, renderMode: "http", samples: ["待首次抓取样本"] }] });
+    $("#ca-name").value = ""; $("#ca-domain").value = "";
+    S.chTab = "sources"; closeAllDrawers(); toast(`已新增官方源头：${name}`);
+  },
+  // Ingest 3-step pipeline
+  "ing-primary-next": () => {
+    if (S.ingStep === 1) {
+      S.stagedChecks = structuredClone(SEED.stagedChecks);
+      S.ingStep = 2;
+      toast("已完成版面解析与原件比对：39 页绿灯通过，3 处差异拦截待核验");
+    } else if (S.ingStep === 2) {
+      const pend = S.stagedChecks.filter((c) => c.status === "PENDING").length;
+      if (pend > 0) {
+        $("#cfc-msg").textContent = `当前批次仍有 ${pend} 处 OCR 与原件差异未核验。建议继续核对修正后再写入永久知识库。`;
+        closeAllModals();
+        $("dialog[data-modal='confirm-force-commit']").showModal();
+      } else {
+        commitStagedIngest();
+      }
+    } else {
+      S.ingStep = 1;
+    }
+  },
+  "ing-step-1": () => { S.ingStep = 1; },
+  "ing-step-2": () => { S.ingStep = 2; },
+  "ing-step-3": () => { S.ingStep = 3; },
+  "ingest-clear-replace": () => { S.replaceDocId = null; },
+  "ing-src-files": () => { S.ingSrcTab = "files"; },
+  "ing-src-folder": () => { S.ingSrcTab = "folder"; },
+  "ing-src-paths": () => { S.ingSrcTab = "paths"; },
+  "ing-src-channel": () => { S.ingSrcTab = "channel"; },
+  "ing-pick-files": () => {
+    S.stagedFiles.push({ id: `F-${Date.now()}`, name: "GB30871-2022_特殊作业安全规范.pdf", size: "3.4 MB", type: "PDF" });
+    toast("已添加示例文件至待校验列表");
+  },
+  "ing-remove-file": (el) => { S.stagedFiles = S.stagedFiles.filter((f) => f.id !== el.dataset.id); },
+  "ing-pick-folder": () => { S.ingFolderLabel = "D:\\EHS-Standards\\2026-全厂标准库 （递归扫描 128 个文件：PDF 94 · Word 22 · Excel 12）"; toast("已通过本机目录对话框选定文件夹"); },
+  "ing-remove-push": (el) => { S.channelPushQueue = S.channelPushQueue.filter((p) => p.id !== el.dataset.id); },
+  "ing-policy-smart": () => { S.ingPolicy = "smart"; },
+  "ing-policy-strict": () => { S.ingPolicy = "strict"; },
+  "ing-lookup-job": () => {
+    const id = $("#ing-job-id-input").value.trim() || "JOB-2046";
+    $("#ing-job-lookup-res").hidden = false;
+    $("#ing-job-lookup-res").textContent = `${id} · COMPLETED · 已校验 42 页 · 峰值显存 1842 MB · 耗时 1420ms`;
+  },
+  "ing-gate-filter": () => { S.ingGateOnlyPending = !S.ingGateOnlyPending; },
+  "ing-diff-mode": () => { S.ingDiffOverlay = !S.ingDiffOverlay; },
+  "ing-toggle-right": () => { S.ingRightOpen = !S.ingRightOpen; },
+  "ing-select-check": (el) => { S.selectedCheckId = el.dataset.id; },
+  "ing-fix-text": () => { const c = S.stagedChecks.find((x) => x.id === S.selectedCheckId); if (c) c.fixMode = "TEXT_FIX"; },
+  "ing-fix-image": () => { const c = S.stagedChecks.find((x) => x.id === S.selectedCheckId); if (c) c.fixMode = "IMAGE_TO_TEXT"; },
+  "ing-verify-pass": () => {
+    const c = S.stagedChecks.find((x) => x.id === S.selectedCheckId);
+    if (!c) return;
+    const prev = c.status; c.status = "VERIFIED";
+    toast(`${c.id} 已确认与原件一致并放行`, () => { c.status = prev; renderAll(); });
+  },
+  "ing-verify-fix": () => {
+    const c = S.stagedChecks.find((x) => x.id === S.selectedCheckId);
+    if (!c) return;
+    const prevS = c.status, prevT = c.text;
+    c.text = $("#ing-patch-input").value.trim() || c.text;
+    c.status = "VERIFIED";
+    toast(`${c.id} 修正已应用并放行`, () => { c.status = prevS; c.text = prevT; renderAll(); });
+  },
+  "ing-confirm-force-commit": () => { closeAllModals(); commitStagedIngest(); },
+  "ing-open-committed-reader": () => { S.place = "reader"; S.readerTombstone = null; S.currentClauseId = "CL-GB50016-321"; S.readerPage = 18; syncActiveTocForClause(S.clauses["CL-GB50016-321"]); },
+  // Docs
+  "docs-go-ingest": () => { S.ingStep = 1; S.replaceDocId = null; },
+  "docs-filter-all": () => { S.docsTriage = "all"; },
+  "docs-filter-active": () => { S.docsTriage = "active"; },
+  "docs-filter-inactive": () => { S.docsTriage = "inactive"; },
+  "docs-toggle-ent-scope": () => { S.docsEntOnly = !S.docsEntOnly; },
+  "doc-select": (el) => { S.selectedDocId = el.dataset.id; },
+  "doc-open-reader": () => {
+    const doc = S.docs.find((d) => d.doc_id === S.selectedDocId);
+    S.place = "reader"; S.readerTombstone = null; S.readerHotfixOpen = false;
+    S.currentClauseId = doc?.default_clause || "CL-GB50016-321";
+    S.readerPage = S.clauses[S.currentClauseId].page_no;
+    syncActiveTocForClause(S.clauses[S.currentClauseId]); closeAllDrawers();
+  },
+  "doc-toggle-enable": () => {
+    const doc = S.docs.find((d) => d.doc_id === S.selectedDocId);
+    if (!doc) return;
+    const prev = doc.is_enabled; doc.is_enabled = !prev;
+    toast(`《${doc.title}》已${doc.is_enabled ? "恢复启用" : "停用检索"}`, () => { doc.is_enabled = prev; renderAll(); });
+  },
+  "doc-start-replace": () => {
+    S.replaceDocId = S.selectedDocId;
+    S.place = "ingest"; S.ingStep = 1; S.ingSrcTab = "files";
+    closeAllDrawers();
+    toast("已进入换版替旧模式，请上传新版文件并完成入库前校验");
+  },
+  "doc-confirm-delete": () => {
+    const idx = S.docs.findIndex((d) => d.doc_id === S.selectedDocId);
+    if (idx > -1) {
+      const [rm] = S.docs.splice(idx, 1);
+      S.selectedDocId = S.docs[0]?.doc_id || null;
+      closeAllDrawers(); closeAllModals();
+      if (!S.docs.length) S.mode = "empty";
+      toast(`已物理删除《${rm.title}》并写入墓碑`);
+    }
+  },
+  // Reader
+  "reader-dismiss-bc": () => { S.readerBcMsg = null; },
+  "reader-jump-uri": () => {
+    const found = findClauseByUriOrId($("#reader-uri-input").value);
+    if (found) { S.readerTombstone = null; S.currentClauseId = found.clause_id; S.readerPage = found.page_no; syncActiveTocForClause(found); toast(`已定位至 ${found.human_ref}`); }
+    else toast("未匹配到该规范或条号，可尝试输入 3.2.1 / 4.2.1 / 甲苯");
+  },
+  "reader-jump-clause": (el) => {
+    const c = S.clauses[el.dataset.id];
+    if (c) { S.readerTombstone = null; S.currentClauseId = c.clause_id; S.readerPage = c.page_no; S.readerHotfixOpen = false; syncActiveTocForClause(c); }
+  },
+  "reader-prev-page": () => { S.readerPage = Math.max(1, S.readerPage - 1); },
+  "reader-next-page": () => { const c = S.clauses[S.currentClauseId]; S.readerPage = Math.min(c.total_pages, S.readerPage + 1); },
+  "reader-bookmark-note": () => {
+    const c = S.clauses[S.currentClauseId]; S.editingNoteId = null;
+    $("#nd-title").textContent = "从原件记入书签笔记"; $("#nd-scope").value = "ENTERPRISE_PRIVATE";
+    $("#nd-status").value = "OPEN_TODO"; $("#nd-content").value = ""; $("#nd-uris").value = c ? c.human_ref : "";
+  },
+  "reader-toggle-mute": () => {
+    const c = S.clauses[S.currentClauseId]; const prev = c.is_muted; c.is_muted = !prev;
+    toast(c.is_muted ? "已屏蔽该噪音条款" : "已恢复该条款参与检索", () => { c.is_muted = prev; renderAll(); });
+  },
+  "reader-toggle-pane": () => {
+    const nextOpen = !S.readerPaneOpen;
+    if (nextOpen && !S.readerAutoFit) { S.savedManualZoom = S.readerZoom; S.readerAutoFit = true; }
+    else if (!nextOpen && S.savedManualZoom !== null) { S.readerZoom = S.savedManualZoom; S.readerAutoFit = false; S.savedManualZoom = null; }
+    S.readerPaneOpen = nextOpen;
+  },
+  "reader-toggle-hotfix": () => {
+    if (!S.readerPaneOpen && !S.readerAutoFit) { S.savedManualZoom = S.readerZoom; S.readerAutoFit = true; }
+    S.readerPaneOpen = true; S.readerHotfixOpen = !S.readerHotfixOpen; delete $("#hf-patched-text").dataset.dirty;
+  },
+  "reader-adjust-bbox": () => { S.hotfixBbox = [S.hotfixBbox[0] + 6, S.hotfixBbox[1] + 4, S.hotfixBbox[2] - 6, S.hotfixBbox[3] + 8]; },
+  "reader-reset-clause": () => { S.readerTombstone = null; S.currentClauseId = "CL-GB50016-321"; S.readerPage = 18; S.readerPaneOpen = true; syncActiveTocForClause(S.clauses["CL-GB50016-321"]); },
+  "reader-tab-toc": () => { S.readerSideTab = "toc"; },
+  "reader-tab-detail": () => { S.readerSideTab = "detail"; },
+  "toc-toggle-all": () => {
+    const nodes = getDocOutline(S.clauses[S.currentClauseId].doc_id);
+    const pids = [...new Set(nodes.filter((n) => n.parent).map((n) => n.parent))];
+    const allC = pids.length > 0 && pids.every((id) => S.tocCollapsed.has(id));
+    pids.forEach((id) => allC ? S.tocCollapsed.delete(id) : S.tocCollapsed.add(id));
+  },
+  "toc-toggle-node": (el) => { const id = el.dataset.nodeId; if (S.tocCollapsed.has(id)) S.tocCollapsed.delete(id); else S.tocCollapsed.add(id); },
+  "toc-jump": (el) => {
+    const c = S.clauses[S.currentClauseId];
+    const node = getDocOutline(c.doc_id).find((n) => n.id === el.dataset.nodeId);
+    if (!node) return;
+    S.activeTocNodeId = node.id; S.readerTombstone = null; S.readerPage = node.page_no;
+    if (node.clause_id && S.clauses[node.clause_id]) { S.currentClauseId = node.clause_id; S.activeTocPreview = null; }
+    else S.activeTocPreview = { doc_id: c.doc_id, node };
+  },
+  "reader-toggle-scroll": () => { S.readerContinuous = !S.readerContinuous; },
+  "reader-zoom-out": () => { S.readerAutoFit = false; S.savedManualZoom = null; S.readerZoom = Math.max(35, S.readerZoom - 10); },
+  "reader-zoom-in": () => { S.readerAutoFit = false; S.savedManualZoom = null; S.readerZoom = Math.min(200, S.readerZoom + 10); },
+  "reader-zoom-fit": () => { S.readerAutoFit = true; S.savedManualZoom = null; },
+  "hotfix-mode-text": () => { S.hotfixMode = "TEXT_FIX"; },
+  "hotfix-mode-image": () => { S.hotfixMode = "IMAGE_TO_TEXT"; },
+  "reader-submit-hotfix": () => {
+    const c = S.clauses[S.currentClauseId]; const prev = c.body_text;
+    const next = $("#hf-patched-text").value.trim(); if (next) c.body_text = next;
+    S.readerHotfixOpen = false; delete $("#hf-patched-text").dataset.dirty;
+    toast("修订已保存并毫秒同步知识库索引", () => { c.body_text = prev; renderAll(); });
+  },
+  // Notes / Enterprise / Backup
+  "note-new": () => { S.editingNoteId = null; $("#nd-title").textContent = "新建书签笔记"; $("#nd-scope").value = "ENTERPRISE_PRIVATE"; $("#nd-status").value = "OPEN_TODO"; $("#nd-content").value = ""; $("#nd-uris").value = ""; },
+  "notes-scope-all": () => { S.notesScope = "all"; },
+  "notes-scope-ent": () => { S.notesScope = "ENTERPRISE_PRIVATE"; },
+  "notes-scope-personal": () => { S.notesScope = "PERSONAL_GENERAL"; },
+  "notes-status-all": () => { S.notesStatus = "all"; },
+  "notes-status-todo": () => { S.notesStatus = "OPEN_TODO"; },
+  "notes-status-alert": () => { S.notesStatus = "alert"; },
+  "note-ack-alert": (el) => {
+    const n = S.notes.find((x) => x.note_id === el.dataset.id); if (!n) return;
+    const prevHint = n.change_alert_hint; n.has_doc_change_alert = false;
+    toast("已确认复核并消除黄灯", () => { n.has_doc_change_alert = true; n.change_alert_hint = prevHint; renderAll(); });
+  },
+  "note-toggle-todo": (el) => {
+    const n = S.notes.find((x) => x.note_id === el.dataset.id); if (!n) return;
+    const prev = n.todo_status; n.todo_status = prev === "DONE" ? "OPEN_TODO" : "DONE";
+    toast(`已更新为「${formatTodoStatus(n.todo_status)}」`, () => { n.todo_status = prev; renderAll(); });
+  },
+  "note-jump-reader": (el) => {
+    const found = findClauseByUriOrId(el.dataset.uri); S.place = "reader";
+    if (found) { S.readerTombstone = null; S.currentClauseId = found.clause_id; S.readerPage = found.page_no; S.readerHotfixOpen = false; syncActiveTocForClause(found); }
+    else S.readerTombstone = `您点击的条款（${formatAnchorHuman(el.dataset.uri)}）对应源文档已移除。`;
+  },
+  "note-edit": (el) => {
+    const n = S.notes.find((x) => x.note_id === el.dataset.id); if (!n) return;
+    S.editingNoteId = n.note_id; $("#nd-title").textContent = "编辑书签笔记";
+    $("#nd-scope").value = n.scope_type; $("#nd-status").value = n.todo_status;
+    $("#nd-content").value = n.note_content; $("#nd-uris").value = (n.bookmarked_uris || []).map(formatAnchorHuman).join("\n");
+  },
+  "note-save": () => {
+    const scope = $("#nd-scope").value, status = $("#nd-status").value, content = $("#nd-content").value.trim();
+    const uris = $("#nd-uris").value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean).map((item) => findClauseByUriOrId(item)?.anchor_uri || item);
+    if (S.editingNoteId) {
+      const n = S.notes.find((x) => x.note_id === S.editingNoteId);
+      if (n) Object.assign(n, { scope_type: scope, todo_status: status, note_content: content, bookmarked_uris: uris, updated_at: "刚刚" });
+    } else {
+      S.notes.unshift({ note_id: `NT-${201 + S.notes.length}`, scope_type: scope, enterprise_id: scope === "ENTERPRISE_PRIVATE" ? activeEnterprise().enterprise_id : null, todo_status: status, note_content: content, bookmarked_uris: uris, has_doc_change_alert: false, change_alert_hint: "", updated_at: "刚刚" });
+    }
+    closeAllDrawers(); toast("书签笔记已保存");
+  },
+  "ent-activate": (el) => { S.enterprises.forEach((e) => { e.is_active = e.enterprise_id === el.dataset.id; }); closeAllDrawers(); toast(`已切换激活企业：${activeEnterprise().enterprise_name}`); },
+  "ent-save": () => {
+    const name = $("#ent-in-name").value.trim(), region = $("#ent-in-region").value.trim();
+    if (!name || !region) return;
+    S.enterprises.forEach((e) => { e.is_active = false; });
+    S.enterprises.unshift({ enterprise_id: `ENT-${S.enterprises.length + 1}`, enterprise_name: name, region_code: region, industry_tag: $("#ent-in-tag").value.trim() || "综合制造", background_note: $("#ent-in-note").value.trim(), is_active: true });
+    $("#ent-in-name").value = ""; $("#ent-in-region").value = ""; $("#ent-in-tag").value = ""; $("#ent-in-note").value = "";
+    closeAllDrawers(); toast(`已新增并激活企业：${name}`);
+  },
+  "backup-scope-personal": () => { S.backupScope = "PERSONAL_GENERAL_ONLY"; },
+  "backup-scope-enterprise": () => { S.backupScope = "WITH_ENTERPRISE_PRIVATE"; },
+  "backup-export": () => {
+    const isP = S.backupScope === "PERSONAL_GENERAL_ONLY";
+    const fname = isP ? "compliancerag_personal_general.zip" : `compliancerag_full_${$("#bk-ent-select").value}.zip`;
+    S.backupReceipt = isP ? `<strong>导出成功：</strong><span class="mono">${fname}</span> · 已物理剔除全部企业档案、家规与私有笔记（0 携密）。` : `<strong>导出成功：</strong><span class="mono">${fname}</span> · 含所选企业私有资产，请妥善本地保管。`;
+    toast(`已生成分包备份 ${fname}`);
+  },
+  "backup-confirm-restore": () => { closeAllModals(); S.backupReceipt = `<strong>还原回执：</strong><span class="mono">enterprises=3 · notes=12 · override_ops=9 · replayed_clauses=9</span>`; toast("备份包还原与热修重放完成"); }
+};
+
+// Event delegation
+document.addEventListener("click", (ev) => {
+  const b = ev.target.closest("button");
+  if (!b) return;
+  if (b.dataset.setState) { S.mode = b.dataset.setState; closeAllDrawers(); renderAll(); return; }
+  if (b.dataset.closeModal) { const d = $(`dialog[data-modal="${b.dataset.closeModal}"]`); if (d?.open) d.close(); }
+  if (b.dataset.goto) { S.place = b.dataset.goto; S.mode = "populated"; closeAllDrawers(); }
+  if (b.dataset.action && ACTIONS[b.dataset.action]) ACTIONS[b.dataset.action](b);
+  if (b.dataset.openDrawer) openDrawer(b.dataset.openDrawer);
+  if (b.dataset.closeDrawer) { const dr = $(`aside[data-drawer="${b.dataset.closeDrawer}"]`); if (dr) dr.hidden = true; }
+  if (b.dataset.openModal) { closeAllModals(); $(`dialog[data-modal="${b.dataset.openModal}"]`)?.showModal(); }
+  renderAll();
+});
+
+document.addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  const a = ev.target.dataset.action;
+  if (a && ACTIONS[a]) { ACTIONS[a](ev.target); renderAll(); }
+});
+
+// Inputs & real file/folder pickers
+$("#docs-search").addEventListener("input", (e) => { S.docsSearch = e.target.value; renderDocs(); });
+$("#docs-role-filter").addEventListener("change", (e) => { S.docsRole = e.target.value; renderDocs(); });
+$("#docs-genre-filter").addEventListener("change", (e) => { S.docsGenre = e.target.value; renderDocs(); });
+$("#ch-feed-search").addEventListener("input", (e) => { S.chFeedSearch = e.target.value; renderChannels(); });
+$("#ch-reg-hierarchy").addEventListener("change", (e) => { S.chRegHierarchy = e.target.value; renderChannels(); });
+$("#ch-reg-status").addEventListener("change", (e) => { S.chRegStatus = e.target.value; renderChannels(); });
+$("#ch-src-status").addEventListener("change", (e) => { S.chSrcStatus = e.target.value; renderChannels(); });
+$("#ing-role").addEventListener("change", () => renderIngest());
+$("#ing-real-files").addEventListener("change", (e) => {
+  const files = [...(e.target.files || [])];
+  files.forEach((f) => S.stagedFiles.push({ id: `F-${Date.now()}-${Math.random()}`, name: f.name, size: `${(f.size / 1048576).toFixed(1)} MB`, type: f.name.split(".").pop().toUpperCase() }));
+  if (files.length) { toast(`已添加 ${files.length} 个本地文件`); renderIngest(); }
+});
+$("#ing-real-folder").addEventListener("change", (e) => {
+  const files = [...(e.target.files || [])];
+  if (files.length) { S.ingFolderLabel = `已选目录：共扫描到 ${files.length} 个本地文件`; toast(`已扫描目录内 ${files.length} 个文件`); renderIngest(); }
+});
+$("#hf-patched-text").addEventListener("input", (e) => { e.target.dataset.dirty = "1"; });
+$("#toc-filter-input").addEventListener("input", (e) => { S.tocSearch = e.target.value; renderReaderToc((S.clauses[S.currentClauseId] || Object.values(S.clauses)[0]).doc_id); });
+$("#cmd-filter-input").addEventListener("input", (e) => {
+  const kw = e.target.value.trim().toLowerCase();
+  $$("#cmd-list .cmd-item").forEach((btn) => { btn.hidden = Boolean(kw) && !btn.textContent.toLowerCase().includes(kw); });
+});
+
+document.addEventListener("keydown", (ev) => {
+  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "k") {
+    ev.preventDefault(); closeAllModals();
+    const dlg = $("dialog[data-modal='cmd-palette']"); dlg.showModal();
+    $("#cmd-filter-input").value = ""; $$("#cmd-list .cmd-item").forEach((b) => { b.hidden = false; }); $("#cmd-filter-input").focus();
+  }
+  if (ev.key === "Escape") closeAllDrawers();
+});
+
+// Unified drag-to-resize splitters for ALL side panes & drawers (double-click resets)
+let activeResize = null;
+document.addEventListener("pointerdown", (ev) => {
+  const handle = ev.target.closest("[data-resize]");
+  if (!handle) return;
+  ev.preventDefault();
+  const kind = handle.dataset.resize;
+  handle.classList.add("dragging"); document.body.classList.add("is-resizing");
+  activeResize = {
+    kind, handle, startX: ev.clientX,
+    startW: kind === "reader-side" ? $("#reader-side-pane").offsetWidth : kind === "ing-right" ? $("#ing-right-pane").offsetWidth : S.drawerWidth
+  };
+});
+document.addEventListener("pointermove", (ev) => {
+  if (!activeResize) return;
+  const rawW = activeResize.startW + (activeResize.startX - ev.clientX);
+  if (activeResize.kind === "reader-side") {
+    const bw = $("#reader-body").clientWidth || window.innerWidth;
+    S.readerSideWidth = Math.max(180, Math.min(Math.max(200, bw - 200), rawW));
+    $("#reader-side-pane").style.width = `${S.readerSideWidth}px`;
+    applyPdfScale();
+  } else if (activeResize.kind === "ing-right") {
+    const ww = $("#ing-split-wrap").clientWidth || window.innerWidth;
+    S.ingRightWidth = Math.max(200, Math.min(Math.max(220, ww - 200), rawW));
+    $("#ing-right-pane").style.width = `${S.ingRightWidth}px`;
+  } else if (activeResize.kind === "drawer") {
+    S.drawerWidth = Math.max(260, Math.min(Math.min(680, Math.floor(window.innerWidth * 0.94)), rawW));
+    $$("aside[data-drawer]").forEach((d) => { if (!d.hidden) d.style.width = `${S.drawerWidth}px`; });
+  }
+});
+function stopResize() {
+  if (!activeResize) return;
+  activeResize.handle.classList.remove("dragging"); document.body.classList.remove("is-resizing");
+  activeResize = null; applyPdfScale();
+}
+document.addEventListener("pointerup", stopResize);
+document.addEventListener("pointercancel", stopResize);
+document.addEventListener("dblclick", (ev) => {
+  const handle = ev.target.closest("[data-resize]");
+  if (!handle) return;
+  const k = handle.dataset.resize;
+  if (k === "reader-side") { S.readerSideWidth = 280; renderReader(); }
+  else if (k === "ing-right") { S.ingRightWidth = 330; renderIngest(); }
+  else if (k === "drawer") { S.drawerWidth = 360; $$("aside[data-drawer]").forEach((d) => { if (!d.hidden) d.style.width = "360px"; }); }
+});
+
+// Instant custom hover tooltip bubble (smart viewport edge clamping)
+const tipEl = $("#ux-tooltip");
+let tipTimer = null, tipTarget = null;
+function hideTip() { clearTimeout(tipTimer); tipTarget = null; tipEl.classList.remove("show"); tipEl.hidden = true; }
+function showTipFor(el) {
+  const text = el?.dataset?.tip; if (!text) return;
+  tipTarget = el; tipEl.textContent = text; tipEl.hidden = false;
+  const r = el.getBoundingClientRect(), tw = tipEl.offsetWidth || 160, th = tipEl.offsetHeight || 28;
+  tipEl.style.left = `${Math.round(Math.max(8, Math.min(window.innerWidth - tw - 8, r.left + r.width / 2 - tw / 2)))}px`;
+  tipEl.style.top = `${Math.round(r.top - th - 8 >= 8 ? r.top - th - 8 : Math.min(window.innerHeight - th - 8, r.bottom + 8))}px`;
+  tipEl.classList.add("show");
+}
+document.addEventListener("pointerover", (ev) => {
+  const el = ev.target.closest("[data-tip]");
+  if (!el || el === tipTarget) return;
+  clearTimeout(tipTimer); tipTimer = setTimeout(() => showTipFor(el), 100);
+});
+document.addEventListener("pointerout", (ev) => { if (tipTarget && !ev.relatedTarget?.closest?.("[data-tip]")) hideTip(); });
+document.addEventListener("focusin", (ev) => { const el = ev.target.closest("[data-tip]"); if (el) showTipFor(el); });
+document.addEventListener("focusout", hideTip);
+document.addEventListener("pointerdown", hideTip);
+document.addEventListener("scroll", hideTip, true);
+
+if (typeof ResizeObserver !== "undefined") {
+  new ResizeObserver(() => applyPdfScale()).observe($("#reader-pdf-viewport"));
+}
+window.addEventListener("resize", () => applyPdfScale());
+
+renderAll();
+</script>
+</body>
+</html>

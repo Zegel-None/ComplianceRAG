@@ -110,4 +110,48 @@ describe("NotesBoard dual-layer bookmark notes (zero N+1 change alert)", () => {
       ack_change_alert: true,
     });
   });
+
+  it("sorts yellow-lamp notes to top, filters by scope/todo, and prefills ?bookmark_uri from Reader", async () => {
+    const server = createFakeServer();
+    server.state.notes["note-normal"] = {
+      note_id: "note-normal",
+      scope_type: "PERSONAL_GENERAL",
+      enterprise_id: null,
+      note_content: "普通通用经验",
+      todo_status: "DONE",
+      bookmarked_uris: [],
+      has_doc_change_alert: false,
+      change_alert_hint: "",
+    };
+    server.state.notes["note-alert"] = {
+      note_id: "note-alert",
+      scope_type: "ENTERPRISE_PRIVATE",
+      enterprise_id: "ent-a",
+      note_content: "置顶黄灯待办",
+      todo_status: "OPEN_TODO",
+      bookmarked_uris: [SAMPLE_URI],
+      has_doc_change_alert: true,
+      change_alert_hint: "标准已换版",
+    };
+    const user = userEvent.setup();
+    renderWithServer(<EnterprisePanel />, {
+      server,
+      url: `/workbench/enterprise?bookmark_uri=${encodeURIComponent(SAMPLE_URI)}`,
+    });
+
+    const list = await screen.findByRole("list", { name: "笔记列表" });
+    await waitFor(() => expect(within(list).getAllByTestId(/^note-card-/)).toHaveLength(2));
+    const cards = within(list).getAllByTestId(/^note-card-/);
+    expect(cards[0]).toHaveAttribute("data-testid", "note-card-note-alert");
+    expect(cards[1]).toHaveAttribute("data-testid", "note-card-note-normal");
+
+    // Bookmark URI prefilled into form textarea
+    const form = screen.getByRole("form", { name: "笔记表单" });
+    expect(within(form).getByRole("textbox", { name: /夹入条款书签/ })).toHaveValue(SAMPLE_URI);
+
+    // Filter by PERSONAL_GENERAL
+    await user.click(within(screen.getByTestId("notes-scope-filter")).getByRole("button", { name: "个人通用" }));
+    expect(screen.queryByTestId("note-card-note-alert")).not.toBeInTheDocument();
+    expect(screen.getByTestId("note-card-note-normal")).toBeInTheDocument();
+  });
 });

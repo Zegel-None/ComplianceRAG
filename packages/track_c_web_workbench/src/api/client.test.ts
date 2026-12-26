@@ -39,7 +39,7 @@ describe("contract binding", () => {
   it("matches every operation in contracts/ts/openapi.json exactly", () => {
     const ops = Object.entries((spec as { paths: Record<string, Record<string, unknown>> }).paths).flatMap(([p, methods]) => Object.keys(methods).map((m) => `${m.toUpperCase()} ${p}`));
     expect(new Set(Object.values(ENDPOINTS))).toEqual(new Set(ops));
-    expect(ops).toHaveLength(24);
+    expect(ops).toHaveLength(22);
   });
 });
 
@@ -141,12 +141,6 @@ describe("api client requests", () => {
       run: (c) => c.fetchReaderArtifact("doc_x::fig_0"),
       expect: { method: "GET", url: "http://h:1/api/v1/reader/artifacts/doc_x%3A%3Afig_0" },
     },
-    {
-      name: "getSandboxStatus",
-      run: (c) => c.getSandboxStatus(),
-      expect: { method: "GET", url: "http://h:1/api/v1/sandbox/status" },
-    },
-    { name: "purgeSandbox", run: (c) => c.purgeSandbox(), expect: { method: "POST", url: "http://h:1/api/v1/sandbox/purge" } },
   ];
 
   for (const tc of cases) {
@@ -205,7 +199,7 @@ describe("api client error handling", () => {
   it("falls back to HTTP status for non-JSON errors", async () => {
     const r = recorder(() => new Response("boom", { status: 500 }));
     const e = await createApiClient({ fetchImpl: r.fetchImpl })
-      .purgeSandbox()
+      .listEnterprises()
       .catch((x) => x);
     expect(e.message).toBe("HTTP 500");
   });

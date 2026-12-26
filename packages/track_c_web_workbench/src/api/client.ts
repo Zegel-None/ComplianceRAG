@@ -18,16 +18,14 @@ import type {
   IngestJobStatus,
   NoteRecord,
   OcrAnomalyItem,
-  PurgeSandboxResponse,
   ComplianceRagApiEndpoints,
   ReaderLookupResponse,
   ReconstructPreviewResponse,
   ResolveAlertResponse,
-  SandboxStatusResponse,
 } from "./types";
 
 /**
- * Every client method is bound to exactly one `ComplianceRagApiEndpoints` key from the v2.2 contract (24 routes).
+ * Every client method is bound to exactly one `ComplianceRagApiEndpoints` key from the v2.2 contract (22 routes).
  * `satisfies` makes the compiler reject any path/method not present in contracts/ts/api_types.d.ts.
  */
 export const ENDPOINTS = {
@@ -53,8 +51,6 @@ export const ENDPOINTS = {
   upsertNote: "PUT /api/v1/notes",
   exportBackup: "POST /api/v1/backup/export",
   restoreBackup: "POST /api/v1/backup/restore",
-  getSandboxStatus: "GET /api/v1/sandbox/status",
-  purgeSandbox: "POST /api/v1/sandbox/purge",
 } as const satisfies Record<string, keyof ComplianceRagApiEndpoints>;
 
 export type EndpointKey = (typeof ENDPOINTS)[keyof typeof ENDPOINTS];
@@ -302,12 +298,6 @@ export function createApiClient(options: ApiClientOptions = {}) {
         rawBody: bodyBytes,
         contentType: "application/zip",
       });
-    },
-    getSandboxStatus(): Promise<SandboxStatusResponse> {
-      return request(ENDPOINTS.getSandboxStatus);
-    },
-    purgeSandbox(): Promise<PurgeSandboxResponse> {
-      return request(ENDPOINTS.purgeSandbox);
     },
   };
 }

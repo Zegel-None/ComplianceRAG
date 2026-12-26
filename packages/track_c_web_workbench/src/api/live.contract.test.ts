@@ -64,7 +64,7 @@ describe.skipIf(!base)("live mock_server contract smoke (all 24 routes)", () => 
     expect(n.note_id).toMatch(/^note-/);
   });
 
-  it("backup export/restore distinguishes scopes; sandbox status & purge; host picker", async () => {
+  it("backup export/restore distinguishes scopes and host picker", async () => {
     const personal = await api.exportBackup("PERSONAL_GENERAL_ONLY", "ent-a");
     expect(personal.filename).toBe("compliancerag_personal_general.zip");
     const restored = await api.restoreBackup(personal.blob);
@@ -72,9 +72,6 @@ describe.skipIf(!base)("live mock_server contract smoke (all 24 routes)", () => 
     const full = await api.exportBackup("WITH_ENTERPRISE_PRIVATE", "ent-a");
     expect(full.filename).toBe("compliancerag_full_ent-a.zip");
     expect(full.blob.size).toBeGreaterThan(0);
-    const st = await api.getSandboxStatus();
-    expect(st.ttl_seconds).toBeGreaterThan(0);
-    expect(await api.purgeSandbox()).toMatchObject({ purged: true });
     const pick = await api.pickHostPaths({ mode: "folder" });
     expect(pick.supported).toBe(false);
   });

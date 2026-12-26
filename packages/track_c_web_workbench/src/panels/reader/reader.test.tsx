@@ -1,8 +1,9 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { createFakeServer, SAMPLE_CLAUSE_ID, SAMPLE_URI } from "../../test/fakeServer";
 import { renderWithServer } from "../../test/render";
+import { clampZoomPercent, computeFitZoomPercent, zoomPercentToPdfScale } from "./PdfBottomBar";
 import { ReaderPanel } from "./ReaderPanel";
 
 vi.mock("../../components/PdfPageView", () => import("../../test/pdfStub"));
@@ -239,5 +240,44 @@ describe("HotfixDrawer dual-mode in-place hotfix + PDF canvas box selection", ()
       op_type: "IMAGE_TO_TEXT",
       crop_bbox: [0.1234, 0.2345, 0.75, 0.7891],
     });
+  });
+
+  it("drives floating clause nav, single/continuous scroll toggle, 10%-500% zoom slider, upward preset menu, and bookmark jump", async () => {
+    expect(clampZoomPercent(5)).toBe(10);
+    expect(clampZoomPercent(999)).toBe(500);
+    expect(computeFitZoomPercent(651)).toBe(100);
+    expect(zoomPercentToPdfScale(100)).toBe(1.35);
+
+    const user = userEvent.setup();
+    renderWithServer(<ReaderPanel />, { url: byClause });
+    await screen.findByTestId("clause-body");
+    expect(screen.getByTestId("pdf-red-arrow")).toBeInTheDocument();
+
+    // Toggle floating left-edge nav overlay
+    expect(screen.getByTestId("floating-clause-nav")).toBeInTheDocument();
+    await user.click(screen.getByTestId("toggle-floating-nav"));
+    expect(screen.queryByTestId("floating-clause-nav")).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("toggle-floating-nav"));
+    expect(screen.getByTestId("floating-clause-nav")).toBeInTheDocument();
+
+    // Switch single -> continuous mode
+    await user.click(screen.getByTestId("pdf-mode-continuous"));
+    expect(screen.getByTestId("pdf-page-view")).toHaveAttribute("data-scroll-mode", "continuous");
+
+    // Drag zoom slider and pick upward zoom preset & fit-window
+    fireEvent.change(screen.getByTestId("pdf-zoom-slider"), { target: { value: "150" } });
+    expect(screen.getByTestId("pdf-zoom-menu-trigger")).toHaveTextContent("150%");
+    await user.click(screen.getByTestId("pdf-zoom-menu-trigger"));
+    const menu = screen.getByTestId("pdf-zoom-menu");
+    await user.click(within(menu).getByRole("menuitem", { name: "125%" }));
+    expect(screen.getByTestId("pdf-zoom-menu-trigger")).toHaveTextContent("125%");
+    await user.click(screen.getByTestId("pdf-zoom-menu-trigger"));
+    await user.click(within(screen.getByTestId("pdf-zoom-menu")).getByRole("menuitem", { name: "自适应窗口" }));
+    expect(screen.getByTestId("pdf-zoom-menu-trigger")).toHaveTextContent(/自适应/);
+
+    // Bookmark quick action jumps to enterprise notes with ?bookmark_uri=
+    await user.click(screen.getByTestId("reader-bookmark-btn"));
+    expect(window.location.pathname).toBe("/workbench/enterprise");
+    expect(window.location.search).toContain("bookmark_uri=");
   });
 });

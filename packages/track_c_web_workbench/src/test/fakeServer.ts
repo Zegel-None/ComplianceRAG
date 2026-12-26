@@ -7,7 +7,6 @@ import type {
   NoteRecord,
   OcrAnomalyItem,
   OverlayBox,
-  SandboxStatusResponse,
 } from "../api/types";
 
 export const SAMPLE_URI =
@@ -128,6 +127,137 @@ export function createFakeServer() {
       body: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
       contentType: "image/png",
     },
+    "doc_gb50016_2014::reconstructed_pdf": {
+      body: new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d]),
+      contentType: "application/pdf",
+    },
+    "doc_gb50016_2014::ocr_twin_manifest": {
+      body: JSON.stringify({
+        schema_version: "1.0",
+        doc_id: "doc_gb50016_2014",
+        doc_title: "建筑设计防火规范 GB 50016-2014(2018年版)",
+        total_pages: 41,
+        has_reconstructed_pdf: true,
+        reconstructed_pdf_artifact_id: "doc_gb50016_2014::reconstructed_pdf",
+        summary: {
+          total_boxes: 5,
+          doubt_pending_count: 2,
+          auto_fixed_count: 1,
+          human_verified_count: 0,
+          doubt_pages: [1, 41],
+        },
+        pages: [
+          {
+            page_no: 1,
+            parse_mode: "FULL_PAGE_OCR",
+            doubt_count: 1,
+            auto_fixed_count: 1,
+            has_doubt: true,
+            boxes: [
+              {
+                clause_id: "doc_gb50016_2014::ch3",
+                clause_path: "3",
+                text: "3 厂房和仓库",
+                bbox: [0.1, 0.08, 0.6, 0.14],
+                semantic_kind: "H1_CHAPTER",
+                is_mandatory_bold: false,
+                qa_state: "CLEAN",
+                qa_reasons: [],
+              },
+              {
+                clause_id: SAMPLE_CLAUSE_ID,
+                clause_path: "3.4.1",
+                text: "最高容许浓度 ≤ 15 mg/m³",
+                bbox: [0.1, 0.2, 0.88, 0.35],
+                semantic_kind: "BODY_CLAUSE",
+                is_mandatory_bold: true,
+                qa_state: "DOUBT_PENDING",
+                qa_reasons: ["NUMERIC_DISAGREEMENT"],
+                alert_id: "alert-01",
+                alt_candidates: {
+                  primary_ocr: "最高容许浓度 ≤ 15 mg/m³",
+                  rapid_ocr: "最高容许浓度 ≤ 1.5 mg/m³",
+                },
+              },
+              {
+                clause_id: SAMPLE_CLAUSE_ID,
+                clause_path: "3.4.2-eq",
+                text: "$$C = \\frac{m}{V} \\leq 1.5$$",
+                bbox: [0.12, 0.4, 0.78, 0.5],
+                semantic_kind: "FORMULA_EXPR",
+                is_mandatory_bold: false,
+                qa_state: "AUTO_FIXED",
+                qa_reasons: ["GLYPH_MISMATCH"],
+                latex_source: "C = \\frac{m}{V} \\leq 1.5",
+                alt_candidates: { primary_ocr: "C = m/V", vlm_arbiter: "C = \\frac{m}{V} \\leq 1.5" },
+              },
+              {
+                clause_id: SAMPLE_CLAUSE_ID,
+                clause_path: "3.4.1-note",
+                text: "注：当相邻厂房设置防火墙时，间距不限。",
+                bbox: [0.1, 0.54, 0.86, 0.62],
+                semantic_kind: "PROVISO_NOTE",
+                is_mandatory_bold: false,
+                qa_state: "CLEAN",
+                qa_reasons: [],
+              },
+            ],
+          },
+          {
+            page_no: 41,
+            parse_mode: "HYBRID_PATCH_OCR",
+            doubt_count: 1,
+            auto_fixed_count: 0,
+            has_doubt: true,
+            boxes: [
+              {
+                clause_id: SAMPLE_CLAUSE_ID,
+                clause_path: "MISSED_INK",
+                text: "[漏墨残差孤岛] 第41页下部未识别条文",
+                bbox: [0.1, 0.55, 0.88, 0.72],
+                semantic_kind: "BODY_CLAUSE",
+                is_mandatory_bold: false,
+                qa_state: "DOUBT_PENDING",
+                qa_reasons: ["SUSPECTED_TEXT_MISCUT_AS_IMAGE"],
+                alert_id: "alert-01",
+              },
+            ],
+          },
+        ],
+      }),
+      contentType: "application/json",
+    },
+    "doc_corp_hotwork::ocr_twin_manifest": {
+      body: JSON.stringify({
+        schema_version: "1.0",
+        doc_id: "doc_corp_hotwork",
+        doc_title: "《A公司动火安全管理规定》",
+        total_pages: 1,
+        has_reconstructed_pdf: false,
+        summary: { total_boxes: 1, doubt_pending_count: 0, auto_fixed_count: 0, human_verified_count: 0, doubt_pages: [] },
+        pages: [
+          {
+            page_no: 1,
+            parse_mode: "NATIVE_TEXT",
+            doubt_count: 0,
+            has_doubt: false,
+            boxes: [
+              {
+                clause_id: "doc_corp_hotwork::1.1",
+                clause_path: "1.1",
+                text: "1.1 动火作业前必须完成气体采样分析。",
+                bbox: [0.1, 0.12, 0.88, 0.22],
+                semantic_kind: "BODY_CLAUSE",
+                is_mandatory_bold: false,
+                qa_state: "CLEAN",
+                qa_reasons: [],
+              },
+            ],
+          },
+        ],
+      }),
+      contentType: "application/json",
+    },
   };
   const enterprises: Record<string, Record<string, unknown>> = {
     "ent-a": {
@@ -140,13 +270,6 @@ export function createFakeServer() {
     },
   };
   const notes: Record<string, NoteRecord> = {};
-  const sandbox: SandboxStatusResponse = {
-    session_count: 0,
-    doc_count: 0,
-    slice_count: 0,
-    nearest_expire_ts: null,
-    ttl_seconds: 86400,
-  };
   let hostPicker: HostPickPathsResponse = {
     supported: false,
     paths: [],
@@ -340,6 +463,20 @@ export function createFakeServer() {
       if (!c) return err(404, "clause not found");
       c.body_text = b.patched_text;
       c.verification_state = "HUMAN_VERIFIED";
+      const mArt = artifacts[`${c.doc_id}::ocr_twin_manifest`];
+      if (mArt && typeof mArt.body === "string") {
+        const mObj = JSON.parse(mArt.body) as { pages: Array<{ boxes: Array<Record<string, unknown>> }>; summary?: Record<string, unknown> };
+        for (const pg of mObj.pages ?? []) {
+          for (const bx of pg.boxes ?? []) {
+            if (bx.clause_id === c.clause_id) {
+              bx.qa_state = "HUMAN_VERIFIED";
+              bx.text = b.patched_text;
+            }
+          }
+        }
+        if (mObj.summary) mObj.summary.human_verified_count = Number(mObj.summary.human_verified_count ?? 0) + 1;
+        mArt.body = JSON.stringify(mObj);
+      }
       // Match Track A InPlaceHotfixEngine: auto-resolve pending OCR alerts on this clause/page.
       const pageNo = typeof c.locator?.page === "number" ? c.locator.page : undefined;
       for (const al of Object.values(anomalies)) {
@@ -412,17 +549,6 @@ export function createFakeServer() {
       if (!rawBody) return err(400, "Empty backup archive body");
       return json(restoreResult);
     }
-    if (method === "GET" && path === "/api/v1/sandbox/status") {
-      return json({ ...sandbox });
-    }
-    if (method === "POST" && path === "/api/v1/sandbox/purge") {
-      const purged_docs = sandbox.doc_count;
-      sandbox.session_count = 0;
-      sandbox.doc_count = 0;
-      sandbox.slice_count = 0;
-      sandbox.nearest_expire_ts = null;
-      return json({ purged: true, purged_docs });
-    }
     return err(404, "Not Found");
   }
 
@@ -456,7 +582,6 @@ export function createFakeServer() {
       artifacts,
       enterprises,
       notes,
-      sandbox,
     },
   };
 }

@@ -3,10 +3,10 @@ import { createContext, type ReactNode, useCallback, useContext, useMemo, useSyn
 export type RouteId = "ingest" | "reader" | "enterprise" | "backup";
 
 export const ROUTES: ReadonlyArray<{ id: RouteId; path: string; label: string; hint: string }> = [
-  { id: "ingest", path: "", label: "① 入库与质检", hint: "批量入库 / OCR 抽检 / 文档管理" },
-  { id: "reader", path: "reader", label: "② 原件阅读与热修", hint: "深链定位 / 双模热修" },
-  { id: "enterprise", path: "enterprise", label: "③ 企业档案与笔记", hint: "企业切换 / 双层笔记" },
-  { id: "backup", path: "backup", label: "④ 备份与沙盒", hint: "分包导出 / 沙盒清理" },
+  { id: "ingest", path: "", label: "知识库", hint: "批量入库 / 文档列表 / OCR 抽检" },
+  { id: "reader", path: "reader", label: "预览器", hint: "红箭头深链定位 / 浮动导览 / 双模热修" },
+  { id: "enterprise", path: "enterprise", label: "企业与笔记", hint: "企业切换 / 双层笔记与变动黄灯" },
+  { id: "backup", path: "backup", label: "备份", hint: "分包脱敏导出 / 一键还原" },
 ];
 
 const BASE = "/workbench";

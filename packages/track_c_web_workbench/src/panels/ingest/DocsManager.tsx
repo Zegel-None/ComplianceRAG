@@ -1,15 +1,30 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { errorMessage } from "../../api/client";
-import type { BatchIngestRequest, DocRole, DocumentListItem, IngestJobStatus } from "../../api/types";
+import type { BatchIngestRequest, DocRole, DocumentListItem, GenreAdapterId, IngestJobStatus } from "../../api/types";
 import { useApi, useEnterprises } from "../../app/providers";
 import { useRouter } from "../../app/router";
-import { Badge, Button, Card, inputCls, Notice } from "../../components/ui";
+import { SearchIcon } from "../../components/icons";
+import { Button, Card, inputCls, Notice } from "../../components/ui";
 import { buildReaderSearch } from "../../lib/deeplink";
+import { DocRowItem } from "./DocRowItem";
+import { OcrTwinPageCompare } from "./OcrTwinPageCompare";
 
-function filterDocs(docs: DocumentListItem[], role: DocRole | "", keyword: string): DocumentListItem[] {
+type StatusFilter = "ALL" | "ENABLED" | "DISABLED";
+
+function filterDocs(
+  docs: DocumentListItem[],
+  role: DocRole | "",
+  genre: GenreAdapterId | "",
+  status: StatusFilter,
+  keyword: string,
+): DocumentListItem[] {
   const kw = keyword.trim().toLowerCase();
   return docs.filter((d) => {
     if (role && d.doc_role !== role) return false;
+    if (genre && d.genre_adapter !== genre) return false;
+    const enabled = d.is_enabled ?? true;
+    if (status === "ENABLED" && !enabled) return false;
+    if (status === "DISABLED" && enabled) return false;
     if (!kw) return true;
     return [d.title, d.std_code_raw, d.norm_std_code, d.doc_id].some(
       (v) => typeof v === "string" && v.toLowerCase().includes(kw),
@@ -25,10 +40,12 @@ function defaultTierForDoc(doc: DocumentListItem): NonNullable<BatchIngestReques
 export function DocsManager({
   refreshToken = 0,
   onDocsChanged,
+  onOpenTwinCompare,
   pollMs = 1500,
 }: {
   refreshToken?: number;
   onDocsChanged?: () => void;
+  onOpenTwinCompare?: (docId: string) => void;
   pollMs?: number;
 }) {
   const api = useApi();
@@ -37,6 +54,8 @@ export function DocsManager({
   const [docs, setDocs] = useState<DocumentListItem[]>([]);
   const [entFilter, setEntFilter] = useState("");
   const [roleFilter, setRoleFilter] = useState<DocRole | "">("");
+  const [genreFilter, setGenreFilter] = useState<GenreAdapterId | "">("");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("ALL");
   const [keyword, setKeyword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
@@ -44,6 +63,7 @@ export function DocsManager({
   const [togglingId, setTogglingId] = useState<string | null>(null);
 
   const [replacingId, setReplacingId] = useState<string | null>(null);
+  const [localTwinDocId, setLocalTwinDocId] = useState<string | null>(null);
   const [replacePath, setReplacePath] = useState("");
   const [replaceHint, setReplaceHint] = useState<string | null>(null);
   const [replacingBusy, setReplacingBusy] = useState(false);
@@ -82,7 +102,10 @@ export function DocsManager({
     void load();
   }, [load, refreshToken]);
 
-  const visible = useMemo(() => filterDocs(docs, roleFilter, keyword), [docs, roleFilter, keyword]);
+  const visible = useMemo(
+    () => filterDocs(docs, roleFilter, genreFilter, statusFilter, keyword),
+    [docs, roleFilter, genreFilter, statusFilter, keyword],
+  );
   const entName = (id: string | null | undefined) =>
     id ? (enterprises.find((e) => e.enterprise_id === id)?.enterprise_name ?? id) : "通用";
 
@@ -221,148 +244,145 @@ export function DocsManager({
   };
 
   return (
-    <Card title={`文档资产管理（${visible.length}/${docs.length}）`} actions={<Button onClick={() => void load()}>刷新</Button>}>
-      <div className="mb-3 grid gap-2 md:grid-cols-3">
-        <select className={inputCls} aria-label="按企业筛选" value={entFilter} onChange={(e) => setEntFilter(e.target.value)}>
-          <option value="">全部（通用 + 各企业）</option>
-          {enterprises.map((e) => (
-            <option key={e.enterprise_id} value={e.enterprise_id}>
-              通用 + {e.enterprise_name}
-            </option>
-          ))}
-        </select>
-        <select
-          className={inputCls}
-          aria-label="按文档角色筛选"
-          value={roleFilter}
-          onChange={(e) => setRoleFilter(e.target.value as DocRole | "")}
+    <Card
+      title={`文档资产管理（${visible.length}/${docs.length}）`}
+      actions={<Button onClick={() => void load()}>刷新</Button>}
+    >
+      <div className="flex flex-col gap-3 md:flex-row">
+        {/* ~168px Left Filter Rail */}
+        <aside
+          aria-label="知识库分面筛选"
+          data-testid="docs-filter-rail"
+          className="flex shrink-0 flex-col gap-2.5 rounded-md border border-[#E1E3E1] bg-[#F8FAFD] p-2.5 md:w-[172px]"
         >
-          <option value="">全部角色</option>
-          <option value="EXTERNAL_NORM">EXTERNAL_NORM</option>
-          <option value="CORP_ACTIVE_RULE">CORP_ACTIVE_RULE</option>
-          <option value="HISTORICAL_ARCHIVE">HISTORICAL_ARCHIVE</option>
-        </select>
-        <input
-          className={inputCls}
-          aria-label="关键词"
-          placeholder="标题 / 标准号 / doc_id"
-          value={keyword}
-          onChange={(e) => setKeyword(e.target.value)}
-        />
+          <label className="flex flex-col gap-1 text-[11.5px] font-medium text-[#444746]">
+            归属企业
+            <select className={inputCls} aria-label="按企业筛选" value={entFilter} onChange={(e) => setEntFilter(e.target.value)}>
+              <option value="">全部（通用 + 各企业）</option>
+              {enterprises.map((e) => (
+                <option key={e.enterprise_id} value={e.enterprise_id}>
+                  通用 + {e.enterprise_name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex flex-col gap-1 text-[11.5px] font-medium text-[#444746]">
+            文档角色
+            <select
+              className={inputCls}
+              aria-label="按文档角色筛选"
+              value={roleFilter}
+              onChange={(e) => setRoleFilter(e.target.value as DocRole | "")}
+            >
+              <option value="">全部角色</option>
+              <option value="EXTERNAL_NORM">EXTERNAL_NORM</option>
+              <option value="CORP_ACTIVE_RULE">CORP_ACTIVE_RULE</option>
+              <option value="HISTORICAL_ARCHIVE">HISTORICAL_ARCHIVE</option>
+            </select>
+          </label>
+          <label className="flex flex-col gap-1 text-[11.5px] font-medium text-[#444746]">
+            体裁适配器
+            <select
+              className={inputCls}
+              aria-label="按体裁筛选"
+              value={genreFilter}
+              onChange={(e) => setGenreFilter(e.target.value as GenreAdapterId | "")}
+            >
+              <option value="">全部体裁</option>
+              <option value="NAT_STANDARD">NAT_STANDARD</option>
+              <option value="STATUTE_LAW">STATUTE_LAW</option>
+              <option value="SDS_16SEC">SDS_16SEC</option>
+              <option value="GENERIC_FALLBACK">GENERIC_FALLBACK</option>
+            </select>
+          </label>
+          <fieldset className="flex flex-col gap-1 text-[11.5px] font-medium text-[#444746]" aria-label="按启停状态筛选">
+            <legend className="mb-0.5 text-[11.5px] font-medium text-[#444746]">启停状态</legend>
+            <div className="grid grid-cols-3 gap-1 rounded bg-[#F0F4F9] p-0.5">
+              {([
+                ["ALL", "全部"],
+                ["ENABLED", "启用"],
+                ["DISABLED", "停用"],
+              ] as const).map(([val, lbl]) => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => setStatusFilter(val)}
+                  className={`rounded py-1 text-[11px] font-medium transition-colors ${
+                    statusFilter === val ? "bg-[#D3E3FD] font-semibold text-[#041E49]" : "text-[#444746] hover:text-[#1F1F1F]"
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+          </fieldset>
+        </aside>
+
+        {/* Right Sub-View: #F0F4F9 Pill Search + Clean 52px Two-Line Document List */}
+        <div className="min-w-0 flex-1 space-y-2.5">
+          <div className="flex items-center gap-2 rounded-full border border-[#E1E3E1] bg-[#F0F4F9] px-3 py-1.5 focus-within:border-[#0B57D0] focus-within:bg-white">
+            <SearchIcon className="h-3.5 w-3.5 text-[#444746]" />
+            <input
+              className="w-full bg-transparent text-[12.5px] text-[#1F1F1F] placeholder:text-[#747775] focus:outline-none"
+              aria-label="关键词"
+              placeholder="搜索标题 / 标准号 / doc_id…"
+              value={keyword}
+              onChange={(e) => setKeyword(e.target.value)}
+            />
+          </div>
+          {error ? <Notice tone="error">{error}</Notice> : null}
+          {info ? <Notice tone="success">{info}</Notice> : null}
+          <ul className="overflow-hidden rounded-md border border-[#E1E3E1] bg-white" aria-label="知识库文档清单">
+            {visible.map((d) => (
+              <DocRowItem
+                key={d.doc_id}
+                doc={d}
+                enterpriseLabel={entName(d.enterprise_id)}
+                toggling={togglingId === d.doc_id}
+                confirmingDelete={confirming === d.doc_id}
+                replacing={replacingId === d.doc_id}
+                replacePath={replacePath}
+                replaceHint={replaceHint}
+                replacingBusy={replacingBusy}
+                onOpenReader={() => navigate("reader", buildReaderSearch({ docId: d.doc_id }))}
+                onOpenTwinCompare={() => {
+                  if (onOpenTwinCompare) onOpenTwinCompare(d.doc_id);
+                  else setLocalTwinDocId(d.doc_id);
+                }}
+                onToggleEnabled={() => void toggleEnabled(d)}
+                onOpenReplace={() => openReplace(d.doc_id)}
+                onChangeReplacePath={setReplacePath}
+                onPickReplaceFile={() => void pickReplaceFile()}
+                onSubmitReplace={() => void submitReplace(d)}
+                onCancelReplace={() => {
+                  setReplacingId(null);
+                  setReplacePath("");
+                  setReplaceHint(null);
+                }}
+                onAskDelete={() => setConfirming(d.doc_id)}
+                onConfirmDelete={() => void doDelete(d.doc_id)}
+                onCancelDelete={() => setConfirming(null)}
+              />
+            ))}
+            {visible.length === 0 ? (
+              <li className="py-6 text-center text-[12.5px] text-[#747775]">未找到匹配的入库文档。</li>
+            ) : null}
+          </ul>
+        </div>
       </div>
-      {error ? <Notice tone="error">{error}</Notice> : null}
-      {info ? <Notice tone="success">{info}</Notice> : null}
-      <table className="mt-2 w-full text-left text-sm">
-        <thead className="text-xs text-slate-500">
-          <tr>
-            <th className="py-1">标题</th>
-            <th>标准号</th>
-            <th>角色</th>
-            <th>归属</th>
-            <th>状态与启停</th>
-            <th className="text-right">操作</th>
-          </tr>
-        </thead>
-        <tbody>
-          {visible.map((d) => {
-            const enabled = d.is_enabled ?? true;
-            const busyToggle = togglingId === d.doc_id;
-            return (
-              <Fragment key={d.doc_id}>
-                <tr className="border-t border-slate-100" data-testid={`doc-row-${d.doc_id}`}>
-                  <td className="py-1.5">{d.title ?? d.doc_id}</td>
-                  <td className="font-mono text-xs">{d.std_code_raw || d.norm_std_code || "—"}</td>
-                  <td>
-                    <Badge tone={d.doc_role === "CORP_ACTIVE_RULE" ? "info" : "neutral"}>{d.doc_role ?? "—"}</Badge>
-                  </td>
-                  <td>{entName(d.enterprise_id)}</td>
-                  <td>
-                    <div className="flex items-center gap-2">
-                      <Badge tone={enabled ? "success" : "warn"}>{enabled ? "启用中" : "已停用"}</Badge>
-                      <Button
-                        variant="ghost"
-                        disabled={busyToggle}
-                        onClick={() => void toggleEnabled(d)}
-                        aria-label={`${enabled ? "停用" : "启用"} ${d.doc_id}`}
-                      >
-                        {busyToggle ? "切换中…" : enabled ? "停用" : "启用"}
-                      </Button>
-                    </div>
-                  </td>
-                  <td className="space-x-1 text-right">
-                    <Button variant="ghost" onClick={() => navigate("reader", buildReaderSearch({ docId: d.doc_id }))}>
-                      阅读
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      onClick={() => openReplace(d.doc_id)}
-                      aria-label={`上传新版替换 ${d.doc_id}`}
-                    >
-                      上传新版替换
-                    </Button>
-                    {confirming === d.doc_id ? (
-                      <>
-                        <Button variant="danger" onClick={() => void doDelete(d.doc_id)}>
-                          确认删除
-                        </Button>
-                        <Button onClick={() => setConfirming(null)}>取消</Button>
-                      </>
-                    ) : (
-                      <Button variant="ghost" onClick={() => setConfirming(d.doc_id)} aria-label={`删除 ${d.doc_id}`}>
-                        删除
-                      </Button>
-                    )}
-                  </td>
-                </tr>
-                {replacingId === d.doc_id ? (
-                  <tr className="border-t border-indigo-100 bg-indigo-50/50">
-                    <td colSpan={6} className="p-3">
-                      <div className="space-y-2" data-testid="replace-doc-form">
-                        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
-                          <span className="font-semibold text-slate-800">换版替旧：{d.title || d.doc_id}</span>
-                          <span>继承角色：{d.doc_role ?? "EXTERNAL_NORM"}</span>
-                          <span>归属：{entName(d.enterprise_id)}</span>
-                          <span>替换完成后旧版条款自动转为 SUPERSEDED</span>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <input
-                            className={`${inputCls} min-w-[260px] flex-1 font-mono`}
-                            aria-label="新版文件路径"
-                            placeholder="输入单个新版文件绝对路径，例如 D:\标准库\GB50016-2026.pdf"
-                            value={replacePath}
-                            onChange={(e) => setReplacePath(e.target.value)}
-                          />
-                          <Button disabled={replacingBusy} onClick={() => void pickReplaceFile()}>
-                            选择文件
-                          </Button>
-                          <Button
-                            variant="primary"
-                            disabled={replacingBusy}
-                            onClick={() => void submitReplace(d)}
-                          >
-                            {replacingBusy ? "换版入库中…" : "确认替换入库"}
-                          </Button>
-                          <Button
-                            disabled={replacingBusy}
-                            onClick={() => {
-                              setReplacingId(null);
-                              setReplacePath("");
-                              setReplaceHint(null);
-                            }}
-                          >
-                            取消
-                          </Button>
-                        </div>
-                        {replaceHint ? <Notice tone="info">{replaceHint}</Notice> : null}
-                      </div>
-                    </td>
-                  </tr>
-                ) : null}
-              </Fragment>
-            );
-          })}
-        </tbody>
-      </table>
+      {localTwinDocId ? (
+        <div className="mt-3 border-t border-[#E1E3E1] pt-3">
+          <OcrTwinPageCompare
+            initialDocId={localTwinDocId}
+            refreshToken={refreshToken}
+            onBackToDocs={() => setLocalTwinDocId(null)}
+            onChanged={() => {
+              void load();
+              onDocsChangedRef.current?.();
+            }}
+          />
+        </div>
+      ) : null}
     </Card>
   );
 }

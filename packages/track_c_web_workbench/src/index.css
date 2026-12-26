@@ -1,12 +1,80 @@
 @import "tailwindcss";
 
+:root {
+  --cr-bg-shell: #f8fafd;
+  --cr-bg-surface: #ffffff;
+  --cr-bg-tonal: #f0f4f9;
+  --cr-bg-stage: #edf2fa;
+  --cr-border-subtle: #e1e3e1;
+  --cr-border-strong: #c4c7c5;
+  --cr-text-primary: #1f1f1f;
+  --cr-text-secondary: #444746;
+  --cr-text-muted: #747775;
+  --cr-primary: #0b57d0;
+  --cr-primary-hover: #0842a0;
+  --cr-primary-tonal: #d3e3fd;
+  --cr-primary-on-tonal: #041e49;
+  --cr-red-arrow: #d93025;
+  --cr-green-text: #137333;
+  --cr-green-bg: #e6f4ea;
+  --cr-amber-text: #b06000;
+  --cr-amber-bg: #fef7e0;
+  --cr-amber-border: #f9ab00;
+  --cr-danger-text: #b3261e;
+  --cr-danger-bg: #fce8e6;
+  --cr-superseded-text: #5f6368;
+  --cr-superseded-bg: #f1f3f4;
+}
+
 html,
 body {
+  background-color: var(--cr-bg-shell);
+  color: var(--cr-text-primary);
   font-family:
+    "Inter",
+    "Google Sans",
+    "PingFang SC",
+    "Microsoft YaHei UI",
     system-ui,
     -apple-system,
     "Segoe UI",
-    "Microsoft YaHei",
-    "PingFang SC",
     sans-serif;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.font-mono,
+code,
+pre,
+kbd {
+  font-family:
+    "JetBrains Mono",
+    "Cascadia Mono",
+    Consolas,
+    "Courier New",
+    monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #c4c7c5 transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: #c4c7c5;
+  border-radius: 9999px;
 }

@@ -1,10 +1,11 @@
-import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { errorMessage } from "../../api/client";
 import type { BookmarkNoteUpsertRequest, NoteRecord } from "../../api/types";
 import { useApi, useEnterprises } from "../../app/providers";
 import { useRouter } from "../../app/router";
-import { Badge, Button, Card, inputCls, Notice } from "../../components/ui";
-import { buildReaderSearch } from "../../lib/deeplink";
+import { Button, Card, inputCls, Notice } from "../../components/ui";
+import { notifyShellSync } from "../../lib/shellSync";
+import { NoteCard } from "./NoteCard";
 
 type Scope = NonNullable<BookmarkNoteUpsertRequest["scope_type"]>;
 type Todo = NonNullable<BookmarkNoteUpsertRequest["todo_status"]>;
@@ -19,21 +20,29 @@ interface Draft {
 
 const EMPTY: Draft = { note_id: null, scope_type: "ENTERPRISE_PRIVATE", note_content: "", todo_status: "NONE", urisText: "" };
 
-function linkFor(uri: string) {
-  return buildReaderSearch(uri.startsWith("omega://") ? { anchorUri: uri } : { clauseId: uri });
-}
-
-/** 书签式双层笔记（企业私有 / 个人通用）+ 服务端直出零 N+1 变动小黄灯与一键消灯。 */
 export function NotesBoard() {
   const api = useApi();
-  const { navigate } = useRouter();
+  const { navigate, search } = useRouter();
   const { active } = useEnterprises();
   const [notes, setNotes] = useState<NoteRecord[]>([]);
   const [draft, setDraft] = useState<Draft>(EMPTY);
+  const [scopeFilter, setScopeFilter] = useState<"ALL" | Scope>("ALL");
+  const [todoFilter, setTodoFilter] = useState<"ALL" | "OPEN_TODO" | "DONE">("ALL");
   const [ackingId, setAckingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const activeId = active?.enterprise_id ?? null;
+
+  useEffect(() => {
+    const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+    const bookmarkUri = params.get("bookmark_uri")?.trim();
+    if (!bookmarkUri) return;
+    setDraft((prev) => {
+      const lines = prev.urisText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      if (lines.includes(bookmarkUri)) return prev;
+      return { ...prev, urisText: [...lines, bookmarkUri].join("\n") };
+    });
+  }, [search]);
 
   const load = useCallback(async () => {
     try {
@@ -80,6 +89,7 @@ export function NotesBoard() {
       setInfo(`笔记已保存（${r.note_id}）`);
       setDraft(EMPTY);
       await load();
+      notifyShellSync();
     } catch (e) {
       setError(errorMessage(e));
     }
@@ -100,6 +110,7 @@ export function NotesBoard() {
       });
       setInfo(`已复核并消除笔记 ${n.note_id} 的变动黄灯提醒。`);
       await load();
+      notifyShellSync();
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -118,75 +129,83 @@ export function NotesBoard() {
 
   const flagged = notes.filter((n) => Boolean(n.has_doc_change_alert));
 
+  const visibleNotes = useMemo(() => {
+    return [...notes]
+      .filter((n) => (scopeFilter === "ALL" ? true : n.scope_type === scopeFilter))
+      .filter((n) => (todoFilter === "ALL" ? true : (n.todo_status ?? "NONE") === todoFilter))
+      .sort((a, b) => Number(Boolean(b.has_doc_change_alert)) - Number(Boolean(a.has_doc_change_alert)));
+  }, [notes, scopeFilter, todoFilter]);
+
   return (
     <Card
       title={`书签笔记与待办${active ? ` · ${active.enterprise_name}` : ""}`}
       actions={<Button onClick={() => void load()}>刷新</Button>}
     >
       {flagged.length > 0 ? (
-        <Notice tone="warn">
-          <span data-testid="change-alert-summary">💡 {flagged.length} 条笔记的关联条款发生换版或删除，请复核。</span>
-        </Notice>
+        <div className="mb-2.5">
+          <Notice tone="warn">
+            <span data-testid="change-alert-summary">
+              {flagged.length} 条笔记的关联条款发生换版或删除，已置顶黄灯提醒，请复核。
+            </span>
+          </Notice>
+        </div>
       ) : null}
-      <ul className="my-3 space-y-2" aria-label="笔记列表">
-        {notes.map((n) => {
-          const lamp = Boolean(n.has_doc_change_alert);
-          const hint = n.change_alert_hint?.trim() || "关联文档发生换版或删除，请复核笔记内容。";
-          return (
-            <li
-              key={n.note_id}
-              className={`rounded border p-3 text-sm ${lamp ? "border-amber-300 bg-amber-50" : "border-slate-200"}`}
+
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#E1E3E1] bg-[#F8FAFD] px-2.5 py-1.5 text-[11.5px]">
+        <fieldset className="inline-flex items-center gap-1" aria-label="笔记归属筛选" data-testid="notes-scope-filter">
+          {([
+            ["ALL", "全部归属"],
+            ["ENTERPRISE_PRIVATE", "企业私有"],
+            ["PERSONAL_GENERAL", "个人通用"],
+          ] as const).map(([val, lbl]) => (
+            <button
+              key={val}
+              type="button"
+              onClick={() => setScopeFilter(val)}
+              className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                scopeFilter === val ? "bg-[#D3E3FD] text-[#041E49]" : "text-[#444746] hover:bg-[#E4ECF7]"
+              }`}
             >
-              <div className="mb-1 flex flex-wrap items-center gap-2">
-                {lamp ? (
-                  <span role="img" aria-label="变动提醒" title={hint} data-testid={`lamp-${n.note_id}`}>
-                    🟡
-                  </span>
-                ) : null}
-                <Badge tone={n.scope_type === "ENTERPRISE_PRIVATE" ? "info" : "neutral"}>
-                  {n.scope_type === "ENTERPRISE_PRIVATE" ? "企业私有" : "个人通用"}
-                </Badge>
-                {n.todo_status && n.todo_status !== "NONE" ? (
-                  <Badge tone={n.todo_status === "DONE" ? "success" : "warn"}>{n.todo_status}</Badge>
-                ) : null}
-                <div className="ml-auto flex items-center gap-1">
-                  {lamp ? (
-                    <Button
-                      variant="secondary"
-                      className="px-2 py-1 text-xs"
-                      disabled={ackingId === n.note_id}
-                      onClick={() => void acknowledgeAlert(n)}
-                      aria-label={`已复核·消除黄灯 ${n.note_id}`}
-                    >
-                      {ackingId === n.note_id ? "消灯中…" : "已复核·消除黄灯"}
-                    </Button>
-                  ) : null}
-                  <Button variant="ghost" onClick={() => edit(n)}>
-                    编辑
-                  </Button>
-                </div>
-              </div>
-              {lamp ? (
-                <div className="mb-2" data-testid={`alert-hint-${n.note_id}`}>
-                  <Badge tone="warn">{hint}</Badge>
-                </div>
-              ) : null}
-              <p className="whitespace-pre-wrap">{n.note_content}</p>
-              {(n.bookmarked_uris ?? []).length > 0 ? (
-                <ul className="mt-2 space-y-1">
-                  {(n.bookmarked_uris ?? []).map((u) => (
-                    <li key={u} className="flex flex-wrap items-center gap-2 text-xs">
-                      <Button variant="ghost" onClick={() => navigate("reader", linkFor(u))}>
-                        🔖 <span className="break-all font-mono">{u}</span>
-                      </Button>
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
-            </li>
-          );
-        })}
-        {notes.length === 0 ? <li className="text-sm text-slate-500">暂无笔记。</li> : null}
+              {lbl}
+            </button>
+          ))}
+        </fieldset>
+        <fieldset className="inline-flex items-center gap-1" aria-label="待办状态筛选" data-testid="notes-todo-filter">
+          {([
+            ["ALL", "全部状态"],
+            ["OPEN_TODO", "待办 OPEN_TODO"],
+            ["DONE", "已办 DONE"],
+          ] as const).map(([val, lbl]) => (
+            <button
+              key={val}
+              type="button"
+              onClick={() => setTodoFilter(val)}
+              className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                todoFilter === val ? "bg-[#D3E3FD] text-[#041E49]" : "text-[#444746] hover:bg-[#E4ECF7]"
+              }`}
+            >
+              {lbl}
+            </button>
+          ))}
+        </fieldset>
+      </div>
+
+      <ul className="my-2.5 space-y-2" aria-label="笔记列表">
+        {visibleNotes.map((n) => (
+          <NoteCard
+            key={n.note_id}
+            note={n}
+            acking={ackingId === n.note_id}
+            onAcknowledge={(item) => void acknowledgeAlert(item)}
+            onEdit={edit}
+            onOpenBookmark={(targetSearch) => navigate("reader", targetSearch)}
+          />
+        ))}
+        {visibleNotes.length === 0 ? (
+          <li className="rounded-md border border-dashed border-[#C4C7C5] bg-[#F8FAFD] py-3 text-center text-[12.5px] text-[#747775]">
+            暂无匹配笔记。
+          </li>
+        ) : null}
       </ul>
       <form className="space-y-2 border-t border-slate-100 pt-3" onSubmit={submit} aria-label="笔记表单">
         <fieldset className="flex flex-wrap gap-4 text-sm">
