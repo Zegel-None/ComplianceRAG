@@ -8,27 +8,37 @@ Strictly offline (`HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, `local_files_onl
 from __future__ import annotations
 
 import argparse
+import contextlib
+import ctypes
 import http.server
 import json
 import os
 import pathlib
 import threading
+import time
 from typing import Any
 
 os.environ["HF_HUB_OFFLINE"] = "1"
 os.environ["TRANSFORMERS_OFFLINE"] = "1"
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
 
+if os.name == "nt":
+    with contextlib.suppress(OSError, AttributeError):
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.SetPriorityClass(k32.GetCurrentProcess(), 0x00004000)
+
 import torch
 from sentence_transformers import CrossEncoder
 
 
 class _RerankState:
-    def __init__(self, model_dir: pathlib.Path, batch_size: int = 32) -> None:
+    def __init__(self, model_dir: pathlib.Path, batch_size: int = 8) -> None:
         if not torch.cuda.is_available():
             raise RuntimeError("CUDA is not available inside gpu_rerank_worker subprocess")
+        with contextlib.suppress(RuntimeError, AttributeError):
+            torch.cuda.set_per_process_memory_fraction(0.25, 0)
         self.lock = threading.Lock()
-        self.batch_size = max(1, int(batch_size))
+        self.batch_size = max(1, min(8, int(batch_size)))
         self.gpu_name = str(torch.cuda.get_device_name(0))
         self.model = CrossEncoder(
             str(model_dir),
@@ -44,15 +54,21 @@ class _RerankState:
             return []
         pairs = [(query, d) for d in documents]
         with self.lock, torch.inference_mode():
-            preds = self.model.predict(
-                pairs,
-                batch_size=min(self.batch_size, len(pairs)),
-                show_progress_bar=False,
-                convert_to_numpy=True,
-            )
+            out_scores: list[float] = []
+            for start in range(0, len(pairs), self.batch_size):
+                sub = pairs[start : start + self.batch_size]
+                preds = self.model.predict(
+                    sub,
+                    batch_size=len(sub),
+                    show_progress_bar=False,
+                    convert_to_numpy=True,
+                )
+                out_scores.extend(float(x) for x in preds)
+                if start + self.batch_size < len(pairs):
+                    time.sleep(0.005)
             self.rerank_calls += 1
             self.pairs_scored += len(pairs)
-        return [float(x) for x in preds]
+        return out_scores
 
     def health_payload(self) -> dict[str, Any]:
         return {

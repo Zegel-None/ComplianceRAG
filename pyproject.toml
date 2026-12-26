@@ -36,6 +36,12 @@ dependencies = [
     "lxml>=5.3",
     "defusedxml>=0.7.1",
     "pylatexenc>=2.10",
+    "opencv-python-headless>=4.10",
+    "pixelmatch>=0.3",
+    "daff>=1.4",
+    "ftfy>=6.2",
+    "rapidocr-onnxruntime>=1.4",
+    "onnxruntime>=1.19",
 ]
 
 [project.optional-dependencies]

@@ -44,6 +44,7 @@ from .lance_index import (
 )
 from .search import HybridKbSearchEngine
 from .sqlite_kb import SqliteKbStore
+from .twin_manifest import build_doc_twin_manifest, sync_twin_manifest_box_state
 
 _FALLBACK_PDF_BYTES = (
     b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
@@ -110,8 +111,11 @@ class CoreKbService:
         fut = loop.run_in_executor(self._ingest_executor, _worker)
         fut.add_done_callback(lambda f: f.exception() if not f.cancelled() else None)
 
-        raw_ms = os.environ.get("COMPLIANCE_RAG_INGEST_SYNC_WAIT_MS", "25000").strip()
-        wait_ms = int(raw_ms) if raw_ms else 25000
+        from .bridges.ocr_worker_bridge import get_ocr_backend
+
+        default_wait = "180000" if get_ocr_backend() == "paddleocr_vl_1_8" else "25000"
+        raw_ms = os.environ.get("COMPLIANCE_RAG_INGEST_SYNC_WAIT_MS", default_wait).strip()
+        wait_ms = int(raw_ms) if raw_ms else int(default_wait)
         grace_sec = max(0.0, wait_ms / 1000.0)
         if grace_sec > 0.0:
             try:
@@ -142,25 +146,38 @@ class CoreKbService:
         sql += "ORDER BY q.severity_score DESC, q.page_no ASC, q.alert_id ASC"
         with self.kb.lock:
             rows = self.kb.conn.execute(sql).fetchall()
-        return [
-            OcrAnomalyItem(
-                alert_id=str(r["alert_id"]),
-                doc_id=str(r["doc_id"]),
-                doc_title=str(r["doc_title"]),
-                owner_clause_id=r["owner_clause_id"],
-                owner_table_id=r["owner_table_id"],
-                page_no=max(1, int(r["page_no"] or 1)),
-                reason=str(r["reason"]),
-                suspect_text=str(r["suspect_text"] or ""),
-                confidence_score=float(r["confidence_score"] or 0.0),
-                severity_score=float(r["severity_score"] or 0.5),
-                diagnostic_detail=str(r["diagnostic_detail"] or ""),
-                bbox=json.loads(str(r["bbox_json"] or "[]")),
-                raw_crop_image_rel_path=str(r["raw_crop_image_rel_path"] or ""),
-                review_status=r["review_status"],
+        out: list[OcrAnomalyItem] = []
+        for r in rows:
+            try:
+                ext = json.loads(str(r["extensions_json"] or "{}"))
+            except ValueError:
+                ext = {}
+            if not isinstance(ext, dict):
+                ext = {}
+            out.append(
+                OcrAnomalyItem(
+                    alert_id=str(r["alert_id"]),
+                    doc_id=str(r["doc_id"]),
+                    doc_title=str(r["doc_title"]),
+                    owner_clause_id=r["owner_clause_id"],
+                    owner_table_id=r["owner_table_id"],
+                    page_no=max(1, int(r["page_no"] or 1)),
+                    reason=str(r["reason"]),
+                    suspect_text=str(r["suspect_text"] or ""),
+                    confidence_score=float(r["confidence_score"] or 0.0),
+                    severity_score=float(r["severity_score"] or 0.5),
+                    diagnostic_detail=str(r["diagnostic_detail"] or ""),
+                    bbox=json.loads(str(r["bbox_json"] or "[]")),
+                    raw_crop_image_rel_path=str(r["raw_crop_image_rel_path"] or ""),
+                    review_status=r["review_status"],
+                    extensions=ext,
+                    alt_candidates=ext.get("alt_candidates") or {},
+                    qa_state=ext.get("qa_state") or (
+                        "DOUBT_PENDING" if r["review_status"] == "PENDING" else "HUMAN_VERIFIED"
+                    ),
+                )
             )
-            for r in rows
-        ]
+        return out
 
     async def search_kb(self, req: SearchKbRequest) -> SearchKbResponse:
         return self.searcher.search(req)
@@ -270,7 +287,19 @@ class CoreKbService:
                 (it.doc_id, it.page_no),
             ).fetchone()
 
-        overlays: list[dict[str, Any]] = list(ocr_overlays)
+        manifest_boxes: list[dict[str, Any]] = []
+        manifest_file = doc_vault_dir / "ocr_twin_manifest.json"
+        if manifest_file.is_file():
+            try:
+                m_data = json.loads(manifest_file.read_text(encoding="utf-8"))
+                for pg in m_data.get("pages") or []:
+                    if int(pg.get("page_no") or 1) == it.page_no:
+                        manifest_boxes = list(pg.get("boxes") or [])
+                        break
+            except (OSError, ValueError):
+                manifest_boxes = []
+
+        overlays: list[dict[str, Any]] = manifest_boxes if manifest_boxes else list(ocr_overlays)
         if not overlays:
             for r in clause_rows:
                 loc = json.loads(str(r["locator_json"] or "{}"))
@@ -345,10 +374,97 @@ class CoreKbService:
                 return rendered
         return _FALLBACK_PNG_BYTES
 
+    def _ensure_doc_twin_manifest_on_disk(self, doc_id: str) -> pathlib.Path | None:
+        with self.kb.lock:
+            doc_row = self.kb.conn.execute(
+                "SELECT doc_id, title FROM documents WHERE doc_id = ?", (doc_id,)
+            ).fetchone()
+            if not doc_row:
+                return None
+            clause_rows = [
+                dict(r)
+                for r in self.kb.conn.execute(
+                    "SELECT clause_id, clause_path, title, body_text, is_mandatory_bold, verification_state, locator_json "
+                    "FROM clauses WHERE doc_id = ? ORDER BY rowid ASC",
+                    (doc_id,),
+                ).fetchall()
+            ]
+            alert_rows = [
+                dict(r)
+                for r in self.kb.conn.execute(
+                    "SELECT * FROM quality_alerts WHERE doc_id = ?", (doc_id,)
+                ).fetchall()
+            ]
+
+        vault_doc_dir = self.workspace_dir / "vault" / doc_id
+        vault_doc_dir.mkdir(parents=True, exist_ok=True)
+        manifest_p = vault_doc_dir / "ocr_twin_manifest.json"
+        if not manifest_p.is_file():
+            res_p = vault_doc_dir / "result.json"
+            res_dict: dict[str, Any] | None = None
+            if res_p.is_file():
+                try:
+                    res_dict = json.loads(res_p.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    res_dict = None
+            qa_entries: list[dict[str, Any]] = []
+            for ar in alert_rows:
+                try:
+                    ext = json.loads(str(ar.get("extensions_json") or "{}"))
+                except ValueError:
+                    ext = {}
+                rev = str(ar.get("review_status") or "PENDING")
+                qa_entries.append(
+                    {
+                        "alert_id": str(ar["alert_id"]),
+                        "page_no": max(1, int(ar.get("page_no") or 1)),
+                        "reason": str(ar.get("reason") or ""),
+                        "suspect_text": str(ar.get("suspect_text") or ""),
+                        "confidence_score": float(ar.get("confidence_score") or 0.45),
+                        "bbox": json.loads(str(ar.get("bbox_json") or "[]")),
+                        "owner_clause_id": ar.get("owner_clause_id"),
+                        "owner_table_id": ar.get("owner_table_id"),
+                        "qa_state": "DOUBT_PENDING" if rev == "PENDING" else "HUMAN_VERIFIED",
+                        "alt_candidates": dict((ext if isinstance(ext, dict) else {}).get("alt_candidates") or {}),
+                    }
+                )
+            recon_pdf_p = vault_doc_dir / "reconstructed_ocr.pdf"
+            has_recon = recon_pdf_p.is_file()
+            manifest_payload = build_doc_twin_manifest(
+                doc_id=doc_id,
+                doc_title=str(doc_row["title"] or ""),
+                result_data=res_dict,
+                qa_entries=qa_entries,
+                fallback_clauses=clause_rows,
+                has_reconstructed_pdf=has_recon,
+                recon_pdf_path=recon_pdf_p if has_recon else None,
+            )
+            manifest_p.write_text(json.dumps(manifest_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+        art_id = f"{doc_id}::ocr_twin_manifest"
+        with self.kb.lock, self.kb.conn:
+            self.kb.conn.execute(
+                "INSERT OR REPLACE INTO artifacts (artifact_id, doc_id, owner_clause_id, artifact_kind, "
+                "rel_path, media_type, sha256, page_no, locator_json, metadata_json, created_at) "
+                "VALUES (?, ?, NULL, 'ocr_twin_manifest', 'ocr_twin_manifest.json', 'application/json', '', 1, '{}', '{}', ?)",
+                (art_id, doc_id, int(time.time())),
+            )
+        return manifest_p
+
     async def stream_reader_artifact(self, artifact_id: str) -> tuple[pathlib.Path | bytes, str]:
         with self.kb.lock:
             row = self.kb.conn.execute("SELECT * FROM artifacts WHERE artifact_id = ?", (artifact_id,)).fetchone()
         if not row:
+            if artifact_id.endswith("::ocr_twin_manifest"):
+                doc_prefix = artifact_id.split("::", 1)[0]
+                lazy_m = await asyncio.to_thread(self._ensure_doc_twin_manifest_on_disk, doc_prefix)
+                if lazy_m is not None:
+                    return lazy_m, "application/json"
+            elif artifact_id.endswith("::reconstructed_pdf"):
+                doc_prefix = artifact_id.split("::", 1)[0]
+                recon_f = self._safe_workspace_file("reconstructed_ocr.pdf", doc_id=doc_prefix)
+                if recon_f is not None:
+                    return recon_f, "application/pdf"
             raise KeyError(f"Artifact not found: {artifact_id}")
         doc_id = str(row["doc_id"])
         rel_path = str(row["rel_path"] or "")
@@ -378,7 +494,7 @@ class CoreKbService:
     async def resolve_ocr_anomaly(self, alert_id: str, action: Literal["FIXED", "IGNORED"]) -> dict[str, Any]:
         with self.kb.lock:
             cur = self.kb.conn.execute(
-                "SELECT alert_id FROM quality_alerts WHERE alert_id = ?", (alert_id,)
+                "SELECT alert_id, doc_id, page_no FROM quality_alerts WHERE alert_id = ?", (alert_id,)
             ).fetchone()
             if not cur:
                 raise KeyError(f"alert_id not found: {alert_id}")
@@ -386,6 +502,12 @@ class CoreKbService:
                 self.kb.conn.execute(
                     "UPDATE quality_alerts SET review_status = ? WHERE alert_id = ?", (action, alert_id)
                 )
+        sync_twin_manifest_box_state(
+            self.workspace_dir / "vault" / str(cur["doc_id"]) / "ocr_twin_manifest.json",
+            alert_id=alert_id,
+            page_no=max(1, int(cur["page_no"] or 1)),
+            qa_state="HUMAN_VERIFIED",
+        )
         return {"alert_id": alert_id, "review_status": action}
 
     async def list_kb_docs(self, enterprise_id: str | None = None) -> list[dict[str, Any]]:
@@ -464,7 +586,7 @@ class CoreKbService:
         vault_doc_dir = self.workspace_dir / "vault" / doc_id
         if vault_doc_dir.is_dir():
             for cand in sorted(vault_doc_dir.glob("*.pdf")):
-                if cand.is_file():
+                if cand.is_file() and cand.name.lower() != "reconstructed_ocr.pdf":
                     return cand
         return None
 

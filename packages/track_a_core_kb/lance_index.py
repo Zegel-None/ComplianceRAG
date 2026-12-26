@@ -247,6 +247,7 @@ class ManagedLocalLlamaEmbedServer:
                 if _DEFAULT_TORCH_CUDA_LIB_DIR.is_dir():
                     env["PATH"] = f"{_DEFAULT_TORCH_CUDA_LIB_DIR}{os.pathsep}{env.get('PATH', '')}"
 
+            creation_flags = CREATE_NO_WINDOW_FLAG | (0x00004000 if sys.platform == "win32" else 0)
             proc = subprocess.Popen(
                 cmd,
                 cwd=str(exe.parent),
@@ -254,7 +255,7 @@ class ManagedLocalLlamaEmbedServer:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 env=env,
-                creationflags=CREATE_NO_WINDOW_FLAG,
+                creationflags=creation_flags,
             )
             job_handle: int | None = None
             raw_handle = getattr(proc, "_handle", None)
@@ -431,8 +432,8 @@ class UnifiedMultilingualEmbedder:
         cur_batch: list[str] = []
         cur_chars = 0
         gpu_active = (not self.base_url) and _MANAGED_EMBED_SERVER.is_gpu_mode
-        max_batch_items = 64 if gpu_active else 24
-        batch_char_budget = 14000 if gpu_active else 6400
+        max_batch_items = 16 if gpu_active else 24
+        batch_char_budget = 6400
 
         for item in prepared:
             item_len = max(1, len(item))
@@ -446,8 +447,10 @@ class UnifiedMultilingualEmbedder:
             batches.append(cur_batch)
 
         all_vecs: list[list[float]] = []
-        for batch in batches:
+        for b_idx, batch in enumerate(batches):
             vecs, _ = client.embed_documents(batch, batch_size=len(batch))
+            if gpu_active and b_idx + 1 < len(batches):
+                time.sleep(0.005)
             if vecs is None or len(vecs) != len(batch):
                 # Retry one-by-one with tighter token budget before raising (never falls back to hash/zero vectors)
                 single_vecs: list[list[float]] = []

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import pathlib
 import re
@@ -41,6 +42,13 @@ from .sqlite_kb import SqliteKbStore
 
 SUPPORTED_EXTENSIONS = {
     ".pdf",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".bmp",
+    ".tif",
+    ".tiff",
+    ".webp",
     ".docx",
     ".xlsx",
     ".xls",
@@ -351,7 +359,7 @@ class BatchIngestEngine:
             fname_low = item.name.lower()
             if (
                 top_part in _ASSET_SUBDIRS
-                or fname_low == "result.json"
+                or fname_low in ("result.json", "reconstructed_ocr.pdf", "reconstructed_ocr.docx", "ocr_twin_manifest.json")
                 or item.suffix.lower() in _ASSET_EXTS
             ):
                 _safe_copy_one(item, rel)
@@ -538,12 +546,108 @@ class BatchIngestEngine:
             doc_id,
             referenced_rel_paths=referenced_rel_paths,
         )
+        from .ocr_qa_gate import run_ocr_mechanical_qa_gate
+        from .twin_manifest import build_doc_twin_manifest
+
+        vault_doc_dir = (self.vault_dir / doc_id) if self.vault_dir is not None else None
+        raw_pdf_candidate = pathlib.Path(managed_source_path or extracted.file_path) if (managed_source_path or extracted.file_path) else None
+        mech_alerts, manifest_qa = run_ocr_mechanical_qa_gate(
+            doc_id=doc_id,
+            doc_title=src.title,
+            cards=cards,
+            probes=probes,
+            existing_alerts=alerts,
+            vault_doc_dir=vault_doc_dir,
+            raw_pdf_path=raw_pdf_candidate,
+        )
+        if mech_alerts:
+            alerts.extend(mech_alerts)
+            q_flag = OcrQualityFlag.LOW_CONFIDENCE_WARN
+            q_score = round(max(0.15, min(0.89, min(a.confidence_score for a in alerts))), 3)
+
         self._ensure_pdf_alert_crops_in_vault(
             doc_id=doc_id,
             pdf_path_str=managed_source_path or extracted.file_path,
             alerts=alerts,
             artifacts=artifacts,
         )
+
+        if vault_doc_dir is not None:
+            vault_doc_dir.mkdir(parents=True, exist_ok=True)
+            res_json_p = vault_doc_dir / "result.json"
+            res_dict: dict[str, Any] | None = None
+            if res_json_p.is_file():
+                try:
+                    res_dict = json.loads(res_json_p.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    res_dict = None
+            recon_pdf_p = vault_doc_dir / "reconstructed_ocr.pdf"
+            has_recon_pdf = recon_pdf_p.is_file()
+            manifest_payload = build_doc_twin_manifest(
+                doc_id=doc_id,
+                doc_title=src.title,
+                result_data=res_dict,
+                qa_entries=manifest_qa,
+                fallback_clauses=[
+                    {
+                        "clause_id": c.clause_id,
+                        "clause_path": c.clause_path,
+                        "title": c.title,
+                        "body_text": c.body_text,
+                        "is_mandatory_bold": c.is_mandatory_bold,
+                        "verification_state": c.verification_state,
+                        "locator": c.locator,
+                    }
+                    for c in cards
+                ],
+                total_pages=extracted.total_pages,
+                has_reconstructed_pdf=has_recon_pdf,
+                recon_pdf_path=recon_pdf_p if has_recon_pdf else None,
+            )
+            manifest_p = vault_doc_dir / "ocr_twin_manifest.json"
+            manifest_p.write_text(json.dumps(manifest_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            artifacts.append(
+                {
+                    "artifact_id": f"{doc_id}::ocr_twin_manifest",
+                    "doc_id": doc_id,
+                    "owner_clause_id": None,
+                    "artifact_kind": "ocr_twin_manifest",
+                    "rel_path": "ocr_twin_manifest.json",
+                    "media_type": "application/json",
+                    "page_no": 1,
+                    "locator": {"page": 1},
+                    "metadata": manifest_payload.get("summary", {}),
+                }
+            )
+            if has_recon_pdf:
+                artifacts.append(
+                    {
+                        "artifact_id": f"{doc_id}::reconstructed_pdf",
+                        "doc_id": doc_id,
+                        "owner_clause_id": None,
+                        "artifact_kind": "reconstructed_pdf",
+                        "rel_path": "reconstructed_ocr.pdf",
+                        "media_type": "application/pdf",
+                        "page_no": 1,
+                        "locator": {"page": 1},
+                        "metadata": {"total_pages": manifest_payload.get("total_pages", 1)},
+                    }
+                )
+            recon_docx_p = vault_doc_dir / "reconstructed_ocr.docx"
+            if recon_docx_p.is_file():
+                artifacts.append(
+                    {
+                        "artifact_id": f"{doc_id}::reconstructed_docx",
+                        "doc_id": doc_id,
+                        "owner_clause_id": None,
+                        "artifact_kind": "reconstructed_docx",
+                        "rel_path": "reconstructed_ocr.docx",
+                        "media_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        "page_no": 1,
+                        "locator": {"page": 1},
+                        "metadata": {"total_pages": manifest_payload.get("total_pages", 1)},
+                    }
+                )
 
         doc_record = DocumentMetaRecord(
             doc_id=doc_id,

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import pathlib
 import time
 import uuid
 from typing import Any
@@ -18,15 +19,26 @@ from .hashing import (
 )
 from .lance_index import LanceProbeIndex
 from .sqlite_kb import SqliteKbStore
+from .twin_manifest import sync_twin_manifest_box_state
 from .units import append_metric_reference_brackets
 
 
 class InPlaceHotfixEngine:
     """Applies `TEXT_FIX` / `IMAGE_TO_TEXT` `override_ops` and refreshes only the touched card's primary probe."""
 
-    def __init__(self, sqlite_kb: SqliteKbStore, lance_index: LanceProbeIndex) -> None:
+    def __init__(
+        self,
+        sqlite_kb: SqliteKbStore,
+        lance_index: LanceProbeIndex,
+        vault_dir: pathlib.Path | None = None,
+    ) -> None:
         self.kb = sqlite_kb
         self.lance = lance_index
+        if vault_dir is not None:
+            self.vault_dir: pathlib.Path | None = vault_dir
+        else:
+            db_p = getattr(sqlite_kb, "db_path", None)
+            self.vault_dir = (pathlib.Path(db_p).parent / "vault") if db_p and str(db_p) != ":memory:" else None
 
     def apply(
         self,
@@ -51,6 +63,16 @@ class InPlaceHotfixEngine:
                 "WHERE c.clause_id = ? OR c.anchor_uri = ? LIMIT 1",
                 (clause_id_or_anchor_uri, clause_id_or_anchor_uri),
             ).fetchone()
+        if not row and op_type == "IMAGE_TO_TEXT" and "::" in clause_id_or_anchor_uri:
+            doc_guess = clause_id_or_anchor_uri.split("::", 1)[0]
+            with self.kb.lock:
+                row = self.kb.conn.execute(
+                    "SELECT c.*, d.norm_std_code, d.corpus_layer, d.version_tag, d.file_sha256, "
+                    "d.language, d.std_code_raw, d.title AS doc_title, d.genre_adapter, d.doc_subject_meta_json "
+                    "FROM clauses c JOIN documents d ON c.doc_id = d.doc_id "
+                    "WHERE c.doc_id = ? ORDER BY c.rowid ASC LIMIT 1",
+                    (doc_guess,),
+                ).fetchone()
         if not row:
             raise KeyError(f"Clause not found for hotfix: {clause_id_or_anchor_uri!r}")
 
@@ -175,6 +197,16 @@ class InPlaceHotfixEngine:
             probes=[new_probe],
             status="COMMITTED",
         )
+        if self.vault_dir is not None:
+            sync_twin_manifest_box_state(
+                self.vault_dir / doc_id / "ocr_twin_manifest.json",
+                clause_id=clause_id,
+                page_no=page_no,
+                crop_bbox=bbox_list,
+                patched_text=display_body,
+                qa_state="HUMAN_VERIFIED",
+                op_type=op_type,
+            )
         return {
             "status": "SYNCED",
             "op_id": op_id,

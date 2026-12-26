@@ -457,7 +457,7 @@ def extract_raw_document(
     corpus_layer: str = "L2",
 ) -> RawExtractedDoc:
     """Extract raw document via `RAG-OCR` (PDF), `RAG-Office` (Word/Excel), `omega-ir` JSON, or Markdown/Text."""
-    from .bridges.ocr_worker_bridge import OcrWorkerBridge
+    from .bridges.ocr_worker_bridge import IMAGE_OCR_EXTENSIONS, OcrWorkerBridge
     from .bridges.office_bridge import (
         OFFICE_EXTENSIONS,
         parse_office_document_to_handoff,
@@ -474,7 +474,7 @@ def extract_raw_document(
     title_hint = p.stem
     doc_id = f"doc_{sha256[:12]}"
 
-    if suffix == ".pdf":
+    if suffix == ".pdf" or suffix in IMAGE_OCR_EXTENSIONS:
         stage_dir = (
             (staging_root / doc_id)
             if staging_root is not None

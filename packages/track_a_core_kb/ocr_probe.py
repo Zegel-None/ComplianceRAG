@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from typing import Any
 
 from contracts.py.enums import OcrQualityFlag
 from contracts.py.models import OcrAnomalyItem
@@ -17,6 +18,8 @@ from .extractors import RawExtractedDoc
 
 _GARBLE_CHAR_RE = re.compile(r"[\ufffd\u25a1\u25a0\u25c6\u0000-\u0008\u000b\u000c\u000e-\u001f]|[?]{3,}|[乱码⊗⊘]{2,}")
 _DOTTED_CLAUSE_RE = re.compile(r"^\s*(\d+\.\d+)\.(\d+)\b")
+_UPSTREAM_NUM_RE = re.compile(r"^(?:([A-Z])\.(\d+(?:\.\d+)*)|(\d+\.\d+(?:\.\d+)*))$")
+_REF_MENTION_NUM_RE = re.compile(r"(?:表|图|Table|Fig\.?|Figure)\s*([A-Z]?\.?\d+(?:[.-]\d+)*)", re.IGNORECASE)
 
 _UPSTREAM_SEVERITY_BY_REASON: dict[str, tuple[float, str]] = {
     "RED_SEAL_OCCLUSION": (0.90, "检测到红色印章压盖文字，已保留去章前原图切片供人工复核"),
@@ -25,6 +28,13 @@ _UPSTREAM_SEVERITY_BY_REASON: dict[str, tuple[float, str]] = {
     "UNRECOVERABLE_GARBLE": (0.92, "检测到损坏字库或不可恢复乱码残差"),
     "FILENAME_METADATA_MISMATCH": (0.76, "外部文件名与正文识别标准号/标题存在差异"),
     "CACHE_STALE_DRIFT": (0.91, "Excel 公式缓存值与 Rust 引擎重算真值不一致（脏缓存漂移）"),
+    "MISSED_INK": (0.89, "原图存在未落入任何识别框的文字墨迹孤岛（疑似漏识段落/注脚）"),
+    "GLYPH_MISMATCH": (0.87, "高危比较符/上下标区域原图与矢量重建字形像素比对异常"),
+    "NUMERIC_DISAGREEMENT": (0.91, "主副 OCR 引擎在数值、小数点或比较符上存在识别分歧"),
+    "TABLE_GRID_DRIFT": (0.84, "表格结构单元格序列与 HTML/物理网格交叉点不一致"),
+    "UNIT_DIMENSION_ANOMALY": (0.88, "物理化学量纲畸变或编码乱码（如指数丢失、单位不闭合）"),
+    "CLAUSE_SEQUENCE_GAP": (0.82, "同层级连续条号存在断号，疑似整条漏识"),
+    "BROKEN_INTERNAL_REF": (0.79, "正文引用的内部图表编号在文档资产列表中缺失"),
 }
 
 
@@ -163,6 +173,10 @@ def evaluate_ocr_quality(
                         )
                     prev_sec_prefix, prev_sec_num = sec_prefix, sec_num
 
+    # 2b. Sieve M5: Upstream structured clause sequence gap & internal table/figure reference integrity
+    if has_authoritative_upstream:
+        alerts.extend(_evaluate_upstream_structural_sieve(extracted, doc_id=doc_id, doc_title=doc_title))
+
     # 3. Table grid closure integrity (for non-closed Markdown tables)
     for tbl in extracted.tables:
         if not tbl.grid_closed:
@@ -187,3 +201,161 @@ def evaluate_ocr_quality(
     min_conf = min(a.confidence_score for a in alerts)
     score = round(max(0.15, min(0.89, min_conf)), 3)
     return OcrQualityFlag.LOW_CONFIDENCE_WARN, score, alerts
+
+
+def _evaluate_upstream_structural_sieve(
+    extracted: RawExtractedDoc,
+    *,
+    doc_id: str,
+    doc_title: str,
+) -> list[OcrAnomalyItem]:
+    """Sieve M5 on upstream structured `clauses` (partitioned by zone/prefix) & `cross_references`."""
+    import json
+
+    out: list[OcrAnomalyItem] = []
+    raw_res: dict[str, Any] = {}
+    if extracted.asset_dir is not None and (extracted.asset_dir / "result.json").is_file():
+        try:
+            raw_res = json.loads((extracted.asset_dir / "result.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raw_res = {}
+
+    # 1) Partitioned clause numbering gap check (NORMATIVE_BODY vs ANNEX_X; skips BACK_COMMENTARY)
+    clauses_list: list[dict[str, Any]] = []
+    raw_clauses = raw_res.get("clauses")
+    if isinstance(raw_clauses, list):
+        clauses_list = [c for c in raw_clauses if isinstance(c, dict)]
+    elif extracted.handoff_envelope is not None:
+        clauses_list = [c.model_dump(mode="json") for c in extracted.handoff_envelope.clauses]
+
+    last_num_by_scope: dict[tuple[str, str], int] = {}
+    in_commentary = False
+    for cl in clauses_list:
+        role = str(cl.get("legal_section_role") or "NORMATIVE_BODY").upper()
+        txt = str(cl.get("plain_text") or cl.get("body_text") or "").strip()
+        cnum = str(cl.get("clause_number") or cl.get("clause_path") or "").strip()
+        if "条文说明" in txt and len(txt) <= 30:
+            in_commentary = True
+        if in_commentary or role in ("BACK_COMMENTARY", "PREAMBLE_META", "TOC_INDEX"):
+            continue
+        m_num = _UPSTREAM_NUM_RE.match(cnum)
+        if not m_num:
+            continue
+        if m_num.group(1):
+            zone = f"ANNEX_{m_num.group(1)}"
+            parts = [m_num.group(1), *m_num.group(2).split(".")]
+        else:
+            zone = "NORMATIVE_BODY"
+            parts = m_num.group(3).split(".")
+        if len(parts) < 2 or not parts[-1].isdigit():
+            continue
+        prefix = ".".join(parts[:-1])
+        cur_idx = int(parts[-1])
+        scope_key = (zone, prefix)
+        prev_idx = last_num_by_scope.get(scope_key)
+        raw_spans = cl.get("page_spans")
+        spans = raw_spans if isinstance(raw_spans, list) else []
+        sp0 = spans[0] if spans and isinstance(spans[0], dict) else {}
+        pno = max(1, int(sp0.get("page_no") or cl.get("page_no") or 1))
+        bx_raw = sp0.get("bbox_norm") or cl.get("bbox")
+        bx = [float(v) for v in bx_raw[:4]] if isinstance(bx_raw, list) and len(bx_raw) >= 4 else [0.1, 0.1, 0.9, 0.22]
+        if prev_idx is not None and cur_idx > prev_idx + 1 and (cur_idx - prev_idx) <= 5:
+            missing = f"{prefix}.{prev_idx + 1}"
+            out.append(
+                OcrAnomalyItem(
+                    alert_id=f"al_{doc_id}_gap_{missing.replace('.', '_')}_{uuid.uuid4().hex[:4]}",
+                    doc_id=doc_id,
+                    doc_title=doc_title,
+                    owner_clause_id=cnum or None,
+                    page_no=pno,
+                    reason="CLAUSE_SEQUENCE_GAP",
+                    suspect_text=f"{cnum} {txt[:90]}".strip(),
+                    confidence_score=0.48,
+                    severity_score=0.82,
+                    diagnostic_detail=f"检测到上游结构化条号断号：同分区连续编号缺失 {missing}",
+                    bbox=bx,
+                )
+            )
+        if prev_idx is None or cur_idx > prev_idx:
+            last_num_by_scope[scope_key] = cur_idx
+
+    # 2) Internal table / figure cross-reference target existence check
+    xrefs = raw_res.get("cross_references")
+    if isinstance(xrefs, list) and xrefs:
+        known_table_ids: set[str] = set()
+        known_table_nums: set[str] = set()
+        for tb in (raw_res.get("tables") or []) if isinstance(raw_res.get("tables"), list) else []:
+            if isinstance(tb, dict):
+                if tb.get("table_id"):
+                    known_table_ids.add(str(tb["table_id"]))
+                tnum = str(tb.get("table_number") or "").strip()
+                if tnum:
+                    known_table_nums.add(tnum.lstrip("表Table ").strip())
+                m_cap = _REF_MENTION_NUM_RE.search(str(tb.get("caption") or ""))
+                if m_cap:
+                    known_table_nums.add(m_cap.group(1))
+        known_fig_ids: set[str] = set()
+        known_fig_nums: set[str] = set()
+        for fg in (raw_res.get("figures") or []) if isinstance(raw_res.get("figures"), list) else []:
+            if isinstance(fg, dict):
+                if fg.get("figure_id"):
+                    known_fig_ids.add(str(fg["figure_id"]))
+                m_fcap = _REF_MENTION_NUM_RE.search(str(fg.get("caption_or_inner_labels") or ""))
+                if m_fcap:
+                    known_fig_nums.add(m_fcap.group(1))
+
+        clause_page_bbox: dict[str, tuple[int, list[float]]] = {}
+        for cl in clauses_list:
+            cid = str(cl.get("clause_id") or "")
+            cnum = str(cl.get("clause_number") or "")
+            raw_spans = cl.get("page_spans")
+            spans = raw_spans if isinstance(raw_spans, list) else []
+            sp0 = spans[0] if spans and isinstance(spans[0], dict) else {}
+            pno = max(1, int(sp0.get("page_no") or 1))
+            bx_raw = sp0.get("bbox_norm")
+            bx = [float(v) for v in bx_raw[:4]] if isinstance(bx_raw, list) and len(bx_raw) >= 4 else [0.1, 0.1, 0.9, 0.22]
+            if cid:
+                clause_page_bbox[cid] = (pno, bx)
+            if cnum:
+                clause_page_bbox[cnum] = (pno, bx)
+
+        seen_missing_mentions: set[tuple[str, str]] = set()
+        for xr in xrefs:
+            if not isinstance(xr, dict):
+                continue
+            rtype = str(xr.get("ref_type") or "")
+            if rtype not in ("REFERS_INTERNAL_TABLE", "REFERS_INTERNAL_FIGURE"):
+                continue
+            tgt_id = str(xr.get("target_internal_id") or "").strip()
+            mention = str(xr.get("raw_mention") or "").strip()
+            m_num = _REF_MENTION_NUM_RE.search(mention)
+            ref_num = m_num.group(1) if m_num else ""
+            if rtype == "REFERS_INTERNAL_TABLE":
+                if (tgt_id and tgt_id in known_table_ids) or (ref_num and ref_num in known_table_nums):
+                    continue
+            else:
+                if (tgt_id and tgt_id in known_fig_ids) or (ref_num and ref_num in known_fig_nums):
+                    continue
+            src_cid = str(xr.get("source_clause_id") or "")
+            dedup_k = (src_cid, mention or tgt_id)
+            if dedup_k in seen_missing_mentions:
+                continue
+            seen_missing_mentions.add(dedup_k)
+            pno, bx = clause_page_bbox.get(src_cid, (1, [0.1, 0.1, 0.9, 0.22]))
+            out.append(
+                OcrAnomalyItem(
+                    alert_id=f"al_{doc_id}_xref_{uuid.uuid4().hex[:6]}",
+                    doc_id=doc_id,
+                    doc_title=doc_title,
+                    owner_clause_id=src_cid or None,
+                    page_no=pno,
+                    reason="BROKEN_INTERNAL_REF",
+                    suspect_text=mention or tgt_id,
+                    confidence_score=0.52,
+                    severity_score=0.79,
+                    diagnostic_detail=f"内部引用悬空：未找到与 {mention or tgt_id!r} 匹配的图表资产",
+                    bbox=bx,
+                )
+            )
+
+    return out
