@@ -1,17 +1,17 @@
-# 第 0 步全局只读代码契约包（Part B）：通用 Agent MCP 工具桩、本地工作台 FastAPI 路由总桩与 Mock 服务（v2.1 兼容 omega-ir v1.2 & RAG-Retrieval 定稿版）
+# 第 0 步全局只读代码契约包（Part B）：通用 Agent 只读 MCP 工具桩、本地工作台 FastAPI 路由总桩与 Mock 服务（v2.2 兼容 omega-ir v1.2 & RAG-Retrieval 单库只读版）
 
 > **落盘目标目录**：`D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini\ComplianceRAG\contractspi\`
-> 本契约包已与已落盘并通过 FastAPI `TestClient` 全路由冒烟验证及 `stage-gate (ruff+ty+biome+gitleaks)` 静态门禁的 `contracts/api/*` 100% 字节级同步：统一本地工作台路由 `/api/v1/*`（已自动导出 `contracts/ts/openapi.json` 与 `contracts/ts/api_types.d.ts`）与 6 个不挑宿主的通用 MCP Tool 契约（对永久库 `kb_store` 严格只读）。
+> 本契约包已与已落盘并通过 FastAPI `TestClient` 全路由冒烟验证及 `stage-gate` 静态门禁的 `contracts/api/*` 同步：统一本地工作台 22 个 `/api/v1/*` REST 路由（对应 `contracts/ts/openapi.json` 与 `contracts/ts/api_types.d.ts`）与 3 个不挑宿主的通用只读 MCP Tool 契约（配 `compliance_qa` Prompt，对唯一永久库 `kb_store.db` 强制 `mode=ro` 物理只读）。
 
 ---
 
-## 1. `contracts/api/mcp_tools_stub.py`（任意 Agent 通用 MCP 6 工具契约桩）
+## 1. `contracts/api/mcp_tools_stub.py`（任意 Agent 通用只读 MCP 3 工具契约桩）
 
 ```python
 # SPDX-License-Identifier: MIT
 """
-Host-agnostic MCP 6-tool contract exposed to any Harness / Agent.
-Security invariant: ZERO tools in this module can write documents into permanent `kb_store`.
+Host-agnostic MCP 3-tool read-only contract exposed to any Harness / Agent.
+Security invariant: ALL tools operate strictly read-only against permanent `kb_store.db` (`mode=ro`).
 """
 
 from __future__ import annotations
@@ -21,17 +21,16 @@ from typing import Any
 from contracts.py.models import (
     CitationVerifyRequest,
     CitationVerifyResult,
-    EphemeralStageRequest,
     SearchKbRequest,
     SearchKbResponse,
 )
-from contracts.py.protocols import CoreKbProtocol, EphemeralAuditProtocol
+from contracts.py.protocols import CitationVerifierProtocol, CoreKbProtocol
 
 
 class UniversalComplianceMcpTools:
-    def __init__(self, kb: CoreKbProtocol, audit: EphemeralAuditProtocol) -> None:
+    def __init__(self, kb: CoreKbProtocol, verifier: CitationVerifierProtocol) -> None:
         self._kb = kb
-        self._audit = audit
+        self._verifier = verifier
 
     async def get_active_enterprise_context(self) -> dict[str, Any]:
         """Tool 1: Fetch active enterprise region cascade, industry tag, and open todo summary."""
@@ -42,21 +41,9 @@ class UniversalComplianceMcpTools:
         """Tool 2: Hybrid search permanent `kb_store` returning AnchorURI v1 & offline PDF deep-links."""
         return await self._kb.search_kb(req)
 
-    async def stage_ephemeral_audit_doc(self, req: EphemeralStageRequest) -> dict[str, Any]:
-        """Tool 3: Slice draft plan/rule into TTL-expiring `ephemeral_sandbox` (never touches `kb_store`)."""
-        return await self._audit.stage_ephemeral_doc(req)
-
-    async def get_ephemeral_audit_slices(self, ledger_id: str, offset: int = 0, limit: int = 10) -> dict[str, Any]:
-        """Tool 4: Paginate draft slices + `AuditHandoffLedger` state across long review turns."""
-        return await self._audit.get_audit_slices(ledger_id, offset, limit)
-
-    async def update_ephemeral_audit_ledger(self, ledger_id: str, patch: dict[str, Any]) -> dict[str, Any]:
-        """Tool 5: Record chapter review findings, cross-doc rule checks, or trigger commented .docx export."""
-        return await self._audit.update_audit_ledger(ledger_id, patch)
-
     async def verify_output_citations(self, req: CitationVerifyRequest) -> CitationVerifyResult:
-        """Tool 6: Verify citation AnchorURIs/clause_ids, allow unuploaded missing-doc notices, block sensitive leaks."""
-        return await self._audit.verify_citations(req)
+        """Tool 3: Verify citation AnchorURIs/clause_ids, allow unuploaded missing-doc notices, block sensitive leaks."""
+        return await self._verifier.verify_citations(req)
 ```
 
 ---
@@ -142,7 +129,6 @@ class WorkbenchApiProtocol(Protocol):
     async def list_notes(self, enterprise_id: str | None) -> list[dict[str, Any]]: ...
     async def upsert_note(self, req: BookmarkNoteUpsertRequest) -> dict[str, Any]: ...
     async def export_backup(self, scope: BackupExportScope, enterprise_id: str | None) -> tuple[str, bytes]: ...
-    async def purge_sandbox(self) -> dict[str, Any]: ...
 
 
 def build_workbench_router(gw: WorkbenchApiProtocol) -> APIRouter:
@@ -225,10 +211,6 @@ def build_workbench_router(gw: WorkbenchApiProtocol) -> APIRouter:
             media_type="application/zip",
             headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
-
-    @router.post("/sandbox/purge")
-    async def sandbox_purge() -> dict[str, Any]:
-        return await gw.purge_sandbox()
 
     return router
 
@@ -489,9 +471,6 @@ class MockWorkbenchGateway:
             else f"compliancerag_full_{enterprise_id or 'all'}.zip"
         )
         return name, b"PK\x03\x04MOCK_ZIP"
-
-    async def purge_sandbox(self) -> dict[str, Any]:
-        return {"purged": True}
 
 
 app = FastAPI(title="ComplianceRAG Mock Workbench Server", version="2.1.0")

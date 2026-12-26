@@ -1,10 +1,10 @@
-# 第 0 步全局只读代码契约包（Part A）：双库物理隔离 SQL Schema 与 Python Pydantic / Protocol 契约（v2.1 兼容 omega-ir v1.2 & RAG-Retrieval 定稿版）
+# 第 0 步全局只读代码契约包（Part A）：单一永久库 SQL Schema 与 Python Pydantic / Protocol 契约（v2.2 兼容 omega-ir v1.2 & RAG-Retrieval 单库只读版）
 
 > **落盘目标目录**：`D:\Agent-Studio\Web-MCP-Gemini-GoogleAIbuild\Gemini\ComplianceRAG\contracts\`
-> 本契约包已与已落盘并通过自动化实测的 `contracts/` 代码 100% 字节级同步：
-> 1. `schema_kb.sql` 100% 增量超集兼容本机 `omega-ir v1.2`（`documents`、`clauses`、`quality_alerts`、`override_ops`、`citations` 等表及 `omega://...` `anchor_uri`）与 `RAG-Retrieval`（`search_probes` 1:1 对齐 `IndexedChunk` / LanceDB `RAG_CHUNKS_SCHEMA`）；
+> 本契约包已与已落盘并通过自动化实测的 `contracts/` 代码同步：
+> 1. `schema_kb.sql` 为全系统唯一永久库 DDL，100% 增量超集兼容本机 `omega-ir v1.2`（`documents`、`clauses`、`quality_alerts`、`override_ops`、`citations` 等表及 `omega://...` `anchor_uri`）与 `RAG-Retrieval`（`search_probes` 1:1 对齐 `IndexedChunk` / LanceDB `RAG_CHUNKS_SCHEMA`）；
 > 2. 锁定一期 `3+1` 分体裁机械适配器框架（`NAT_STANDARD`、`STATUTE_LAW`、`SDS_16SEC` + `GENERIC_FALLBACK`）及“上层完整语义卡片（`clauses`）+ 下层细粒度检索探针（`search_probes`）”双层结构与 `normative_digest` / `meta_hash` 双哈希分离；
-> 3. `schema_ephemeral.sql` 物理隔离会话级待审草稿沙盒并内置 TTL 到期销毁字段。
+> 3. MCP 侧全程以 SQLite `mode=ro` 物理只读挂载 `kb_store.db`，仅暴露 3 个只读工具与 `CitationVerifierProtocol`。
 
 ---
 
@@ -356,61 +356,7 @@ CREATE TABLE IF NOT EXISTS bookmark_notes (
 
 ---
 
-## 2. `contracts/sql/schema_ephemeral.sql`（会话临时审稿沙盒 DDL）
-
-```sql
--- contracts/sql/schema_ephemeral.sql (ephemeral_sandbox.db)
--- Session-scoped temporary draft audit sandbox (physically isolated from kb_store, auto-purged on TTL)
-PRAGMA journal_mode = WAL;
-PRAGMA foreign_keys = ON;
-PRAGMA secure_delete = ON;
-
-CREATE TABLE IF NOT EXISTS ephemeral_docs (
-    ephemeral_doc_id TEXT PRIMARY KEY,
-    session_id TEXT NOT NULL,
-    filename TEXT NOT NULL,
-    file_sha256 TEXT NOT NULL DEFAULT '',
-    review_mode TEXT NOT NULL DEFAULT 'SUBORDINATE_PLAN' CHECK (review_mode IN (
-        'SUBORDINATE_PLAN',
-        'SELF_RULE_REVISION'
-    )),
-    submission_kind TEXT NOT NULL DEFAULT 'NEW_OR_FULL_REVISION' CHECK (submission_kind IN (
-        'NEW_OR_FULL_REVISION',
-        'SUPPLEMENT_ATTACHMENT'
-    )),
-    target_corp_doc_id TEXT,
-    created_at INTEGER NOT NULL,
-    expires_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_ephemeral_expires ON ephemeral_docs(expires_at);
-
-CREATE TABLE IF NOT EXISTS ephemeral_slices (
-    slice_id TEXT PRIMARY KEY,
-    ephemeral_doc_id TEXT NOT NULL REFERENCES ephemeral_docs(ephemeral_doc_id) ON DELETE CASCADE,
-    seq_no INTEGER NOT NULL,
-    chapter_label TEXT NOT NULL,
-    locator_type TEXT NOT NULL DEFAULT 'docx_para',
-    locator_json TEXT NOT NULL DEFAULT '{}',
-    slice_text TEXT NOT NULL,
-    mentioned_docs_json TEXT NOT NULL DEFAULT '[]'
-);
-CREATE INDEX IF NOT EXISTS idx_ephemeral_slices_doc ON ephemeral_slices(ephemeral_doc_id, seq_no);
-
-CREATE TABLE IF NOT EXISTS audit_handoff_ledger (
-    ledger_id TEXT PRIMARY KEY,
-    session_id TEXT NOT NULL,
-    root_ephemeral_doc_id TEXT NOT NULL REFERENCES ephemeral_docs(ephemeral_doc_id) ON DELETE CASCADE,
-    confirmed_premises_json TEXT NOT NULL DEFAULT '{}',
-    findings_json TEXT NOT NULL DEFAULT '[]',
-    verified_corp_docs_json TEXT NOT NULL DEFAULT '[]',
-    missing_doc_branches_json TEXT NOT NULL DEFAULT '[]',
-    updated_at INTEGER NOT NULL
-);
-```
-
----
-
-## 3. `contracts/py/enums.py`（全局极简枚举契约）
+## 2. `contracts/py/enums.py`（全局极简枚举契约）
 
 ```python
 # SPDX-License-Identifier: MIT
@@ -459,16 +405,6 @@ class OcrQualityFlag(StrEnum):
     LOW_CONFIDENCE_WARN = "LOW_CONFIDENCE_WARN"
 
 
-class AuditReviewMode(StrEnum):
-    SUBORDINATE_PLAN = "SUBORDINATE_PLAN"
-    SELF_RULE_REVISION = "SELF_RULE_REVISION"
-
-
-class SubmissionKind(StrEnum):
-    NEW_OR_FULL_REVISION = "NEW_OR_FULL_REVISION"
-    SUPPLEMENT_ATTACHMENT = "SUPPLEMENT_ATTACHMENT"
-
-
 class BackupExportScope(StrEnum):
     PERSONAL_GENERAL_ONLY = "PERSONAL_GENERAL_ONLY"
     WITH_ENTERPRISE_PRIVATE = "WITH_ENTERPRISE_PRIVATE"
@@ -485,7 +421,7 @@ AUTHORITY_TO_CORPUS_LAYER: dict[AuthorityTier, str] = {
 
 ---
 
-## 4. `contracts/py/models.py`（跨轨 Pydantic v2 数据模型契约）
+## 3. `contracts/py/models.py`（跨轨 Pydantic v2 数据模型契约）
 
 ```python
 # SPDX-License-Identifier: MIT
@@ -498,12 +434,10 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from .enums import (
-    AuditReviewMode,
     AuthorityTier,
     DocRole,
     GenreAdapterId,
     OcrQualityFlag,
-    SubmissionKind,
     TrackScope,
     ValidityStatus,
 )
@@ -696,15 +630,6 @@ class SearchKbResponse(BaseModel):
     extra_meta: dict[str, Any] = Field(default_factory=dict)
 
 
-class EphemeralStageRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    session_id: str
-    file_path: str
-    review_mode: AuditReviewMode = AuditReviewMode.SUBORDINATE_PLAN
-    submission_kind: SubmissionKind = SubmissionKind.NEW_OR_FULL_REVISION
-    target_corp_doc_id: str | None = None
-
-
 class CitationVerifyRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     draft_output_markdown: str
@@ -726,7 +651,7 @@ class CitationVerifyResult(BaseModel):
 
 ---
 
-## 5. `contracts/py/protocols.py`（跨轨依赖反转 Protocol 接口）
+## 4. `contracts/py/protocols.py`（跨轨依赖反转 Protocol 接口）
 
 ```python
 # SPDX-License-Identifier: MIT
@@ -742,7 +667,6 @@ from .models import (
     CanonicalClauseCard,
     CitationVerifyRequest,
     CitationVerifyResult,
-    EphemeralStageRequest,
     IngestJobStatus,
     OcrAnomalyItem,
     SearchKbRequest,
@@ -788,12 +712,8 @@ class CoreKbProtocol(Protocol):
     async def export_backup(self, scope: BackupExportScope, enterprise_id: str | None) -> tuple[str, bytes]: ...
 
 
-class EphemeralAuditProtocol(Protocol):
-    """Track B contract: TTL-isolated ephemeral draft sandbox, audit handoff ledger, citation post-check."""
+class CitationVerifierProtocol(Protocol):
+    """Track B contract: read-only citation authenticity & online query desensitization post-check."""
 
-    async def stage_ephemeral_doc(self, req: EphemeralStageRequest) -> dict[str, Any]: ...
-    async def get_audit_slices(self, ledger_id: str, offset: int, limit: int) -> dict[str, Any]: ...
-    async def update_audit_ledger(self, ledger_id: str, patch: dict[str, Any]) -> dict[str, Any]: ...
     async def verify_citations(self, req: CitationVerifyRequest) -> CitationVerifyResult: ...
-    async def purge_expired_or_all(self, force_all: bool = False) -> int: ...
 ```

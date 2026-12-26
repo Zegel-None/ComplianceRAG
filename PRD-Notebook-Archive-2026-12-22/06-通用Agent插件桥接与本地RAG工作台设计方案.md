@@ -10,25 +10,22 @@
 
 1. **面向任意 Agent 宿主的通用插件层（MCP Server / Tool Adapter）**：
    - 兼容 Claude Code、Cursor、Cline、Cherry Studio、OpenWebUI、DeepSeek Harness 等任何支持 **Model Context Protocol (MCP)** 或自定义 HTTP Tool / Skill 的 Agent 软件；
-   - **权限铁律（人机分家）**：插件层向 Agent 暴露的所有 Tool 对永久知识库 `kb_store` **严格只读**（仅允许写会话级 `ephemeral_sandbox` 临时审稿沙盒；企业笔记写入可选提供但绝不允许 Agent 直接把外部文件入库到 `kb_store`），从物理边界上杜绝聊天草稿污染正式知识库。
+   - **权限铁律（人机分家）**：插件层向 Agent 暴露的全部 3 个 MCP Tool（配 1 个 `compliance_qa` Prompt）对唯一永久知识库 `kb_store.db` **以 `mode=ro` 物理只读挂载**，零写库工具、零临时影子库，从物理边界上杜绝外部会话污染正式知识库。
 2. **面向人类的独立本地 Web 工作台（`http://127.0.0.1:18765/workbench`）**：
    - 无需安装臃肿桌面客户端外壳，直接用系统浏览器打开；
    - 承接两件事：① 人类管理员级的重操作（**几万份文档文件夹批量入库、OCR 低置信度异常页抽检、企业背景与备份管理**）；② Agent 聊天回答中引用角标 `[[1]](http://127.0.0.1:18765/workbench/reader?clause_id=...)`（亦支持 `?anchor_uri=omega://...`）点击后的**纯离线 PDF 原件高亮阅读与原地热修**。
 
 ---
 
-## 2. 暴露给任意 Agent 的精简 MCP 工具集（共 6 个核心 Tool）
+## 2. 暴露给任意 Agent 的精简只读 MCP 工具集（共 3 个核心 Tool + 1 个 `compliance_qa` Prompt）
 
-保持工具面极简、语义正交，避免过多琐碎工具干扰各类 Agent 的工具选择准确率：
+保持工具面极简、100% 物理只读、语义正交，避免过多琐碎工具干扰各类 Agent 的工具选择准确率：
 
 | MCP Tool 名称 | 读写作用域 | 核心功能说明 |
 | :--- | :--- | :--- |
-| `get_active_enterprise_context` | 只读 `kb_store` | 获取当前激活受审企业的名称、省市区县级联路径、行业背景及相关未完成待办/笔记摘要 |
-| `search_compliance_kb` | 只读 `kb_store` | 执行多路混合检索；支持 `track_scope`（国内/国外/双轨）、`include_superseded`（是否含已修改/已废止历史条款供老设施过渡期分析）、`include_historical_archive`（是否查历史存档方案/事故案例）；返回装配好的正文、条文说明、附图与本地原件深链 |
-| `stage_ephemeral_audit_doc` | 读写 `ephemeral` | 将待审施工方案/制度草稿（本地路径或上传流）解析切片进临时审稿沙盒，声明 `SUBORDINATE_PLAN` 或 `SELF_RULE_REVISION`，以及是 `NEW_OR_FULL_REVISION`（新建/v2全文重审）还是 `SUPPLEMENT_ATTACHMENT`（补传缺失附件） |
-| `get_ephemeral_audit_slices` | 只读 `ephemeral` | 分章读取临时沙盒中的待审切片及当前 `AuditHandoffLedger` 进度账本（防长会话上下文压缩迷失） |
-| `update_ephemeral_audit_ledger` | 读写 `ephemeral` | 记录分章审稿发现项、已跨文档核验的企业家规及未传附件支线断链，并支持调用 `RAG-Office` 导出带审阅批注的 `.docx` |
-| `verify_output_citations` | 只读校验 | 对拟输出的合规结论或审稿报告执行 `CitationPostCheck`：核验合规依据深链真实性，放行明确标注“本地未上传”的缺件文件，同时校验联网补查建议词是否已剔除企业敏感实体 |
+| `get_active_enterprise_context` | 只读 `kb_store` (`mode=ro`) | 获取当前激活受审企业的名称、省市区县级联路径、行业背景及相关未完成待办/笔记摘要 |
+| `search_compliance_kb` | 只读 `kb_store` (`mode=ro`) | 执行多路混合检索；支持 `track_scope`（国内/国外/双轨）、`include_superseded`（是否含已修改/已废止历史条款供老设施过渡期分析）、`include_historical_archive`（是否查历史存档方案/事故案例）；返回装配好的正文、条文说明、附图与本地原件深链 |
+| `verify_output_citations` | 只读 `kb_store` (`mode=ro`) | 对拟输出的合规结论执行 `CitationPostCheck`：核验合规依据深链真实性，放行明确标注“本地未上传”的缺件文件，同时校验联网补查建议词是否已剔除企业敏感实体 |
 
 ---
 
@@ -53,8 +50,52 @@
 - **多企业轻量档案切换**：新建受审企业最低仅需填“企业名称 + 省/市/区县（园区） + 行业”（详细背景备注可按需增补）；切换当前激活企业后，Agent 调用 `get_active_enterprise_context` 即自动对齐该厂上下文与专属家规。
 - **书签式双层笔记与待办**：新建或编辑笔记时通过直观单选框指定归属 **【当前企业私有笔记 / 整改待办】** 或 **【个人跨企业通用经验】**；支持夹入相关条款书签，集中展示因关联文档换版/删除点亮的小黄灯复核轻提醒。
 
-### 面板 4：分离式备份迁移与隐私沙盒清理台
-- **防携密分包备份导出与还原**：
+### 面板 4：分离式防携密备份导出与一键还原台
+- **防携密分包备份导出与还原**（全工作台共绑定 22 个 `/api/v1/*` REST 路由）：
   - 模式 A：**仅导出个人通用资产包**（仅打包个人 `override_ops` 热修补丁、个人跨企业通用经验笔记及勾选的通用外部标准，**物理剔除一切特定企业档案、企业现行家规与企业私有笔记**，适配换工作/跨机场景）；
   - 模式 B：**完整工作区备份包**（含指定或全部企业私有档案与制度，适配本机重装系统备份）。
-- **临时审稿沙盒清理**：直观展示 `ephemeral_sandbox` 当前暂存的待审草稿会话数及 TTL 剩余自动销毁倒计时，支持「立即物理清空全部临时审稿痕迹」。
+
+---
+
+## 4. 架构决策记录 ADR-001（2026-12-24 实机定稿）：放弃多宿主私有右侧栏/内嵌 UI，收敛为「纯数据 MCP + SKILL.md + Markdown 蓝字引证 + 单实例本地 Web HTML 工作台」
+
+- **状态**：**Accepted（需求已拍板定稿 · 当前暂未代码施工，等待外部对话 UI 方案研究定稿后再开工）**
+- **施工冻结备忘（2026-12-24）**：本 ADR 所涉交互逻辑与架构改造目前仅完成文档立项，**尚未进入代码施工**；用户正在另一独立对话中研究 Web 工作台 UI 设计方案，待 UI 研究定稿后再统一启动开发（详见根目录及 `track_c_web_workbench` 下 `HANDOFF.md`）。
+- **实证依据**：跨六大桌面/办公 Agent 客户端（DeepSeek Harness `DSH`、腾讯 `WorkBuddy`、字节 `豆包工作`、阿里 `千问办公`、阿里 `Qoder Desktop`、字节 `TRAE CN`）金丝雀探针（`host-canary-probes`）实机联调结论。
+
+### 4.1 决策背景与实测祛魅
+
+1. **各家私有原生右侧栏 / 内嵌 UI 严重割裂且沙箱受限**：
+   - 实测 6 款主流客户端拥有 5 套互不兼容的私有 UI 机制（Cordis React 19 进程内插槽、`_meta["qoder/ui"]` 扩展字段、`.vsix` WebviewView、`MCP Apps ui://` 沙箱卡片，而豆包工作官方直接禁止右侧栏接管）；
+   - 客户端运行期普遍锁定插件注册账本，外部静默注册极易失效或随宿主小版本升级破碎；
+   - `350px` 窄侧栏与内嵌 Webview 沙箱频繁限制大批量文件夹上传、流式报告下载导出（`<a download>`）及宽屏 PDF `1:1` 对照体验。
+2. **标准 Markdown 蓝字超链接在全宿主 100% 原生优雅可用**：
+   - 实测全部 Agent 客户端均能将标准 Markdown 链接 `[《建规》第3.2.1条](http://127.0.0.1:18765/...)` 原生渲染为清爽的蓝色可点击文字标签（完全隐藏背后的 URL 字符串），点击即可直接唤起本地网页；
+   - 此前影响阅读观感的根源在于裸露打印 URL，而非 Markdown 超链接本身。
+3. **浏览器单窗口无刷新跳页（零重复标签页泛滥）已实证跑通**：
+   - 在本地 Web 页面 `<head>` 植入 `<1KB`（实测 `~774B`）的原生 `BroadcastChannel` 单实例握手脚本后，用户从聊天框连续点击 20 处不同法规蓝字，新弹出的临时标签页会在挂载重型 React/PDF 应用前（`<5ms`）自动将目标条款广播给已打开的主工作台标签页并自我关闭，主标签页零白屏、零刷新原地翻页高亮目标条文。
+
+### 4.2 核心架构裁决（三项硬边界）
+
+1. **宿主接入层彻底去 UI 化（全员退化为「纯数据 MCP + `SKILL.md`」）**：
+   - **不做**任何宿主私有右侧栏原生插件、**不做** VS Code `.vsix` 侧栏扩展、**不做** `MCP Apps (ui://)` 对话内嵌抽屉卡片、**不改**宿主私有 UI 插件账本；
+   - 每家客户端仅通过标准 `.mcp.json`（挂载上述 6 个纯数据 MCP Tool）+ 1 份免审直装 `SKILL.md` 接入，彻底实现跨当前 6 家及未来任意 Agent 软件的零分叉通用。
+2. **对话流内原文引用统一采用「后端预拼装 Markdown 蓝字标签」**：
+   - 检索工具返回的每条法规/标准/家规证据直接携带预拼装好的 Markdown 引用字段（例如 `[《建规》3.2.1](http://127.0.0.1:18765/c/<short_id>)` 或指向 `/workbench/reader?clause_id=...` 的标准锚点）；
+   - `SKILL.md` 强制约束大模型：**正文引用必须原样嵌入该 Markdown 蓝字标签，严禁在回答正文中裸露任何 `http://...` 原始网址字符，严禁模型自行手拼或臆造 URL**。即便单次复杂合规分析引用 30 条规范，对话版面亦保持纯净流畅。
+3. **后台管理与原文阅读统一归口「单实例本地 Web HTML 工作台」**：
+   - 面板 1（万级入库与 OCR 抽检）、面板 3（企业档案与书签笔记）、面板 4（防携密分包备份与沙盒清理）等重后台管理操作，以及面板 2（点击聊天蓝字后的离线 PDF 原件红箭头定位与原地热修），100% 统一在本地标准 Web HTML 页面（默认系统浏览器打开）中完成；
+   - 本地 Web 页面天然保持无 `X-Frame-Options` 锁死与 `360px+` 响应式布局（用户既可在系统默认浏览器宽屏/分屏使用，未来若在特定主力工具中自选套一层 10 行代码的薄 `<iframe>` 指向该本地网址亦零成本兼容）；
+   - **本地写接口安全护栏**：正式服务绑定 `127.0.0.1`，且对入库、删除、热修、备份还原、沙盒清理等写接口实施严格的 `127.0.0.1` 同源 `Origin` 校验或本地一次性 Session Token 校验（严禁生产态写接口裸开 `Access-Control-Allow-Origin: *`）。
+
+### 4.3 下一阶段待开发落地清单（Implementation Backlog）
+
+> 当前仅锁定 PRD 与 ADR 架构契约，尚未启动代码改造；后续进入施工阶段时按 `compliancerag-dev` Path A/B 依次落地：
+
+1. **契约与后端检索输出增强（Track A / Track B / `contracts/`）**：
+   - 在 `search_compliance_kb` 返回的条款证据项中提供开箱即用的预拼装 `citation_markdown`（格式如 `[《标准简称》条号](url)`），并可选提供极短深链跳转端点 `GET /c/{short_id}` -> `/workbench/reader?...`；
+   - 收紧 `integration_server` 本地写接口 `Origin` / 本地 Token 防跨站调用护栏。
+2. **单实例零重复标签页握手（Track C `packages/track_c_web_workbench`）**：
+   - 在 `index.html` `<head>` 注入 `<1KB` `BroadcastChannel` 单实例握手脚本（React 挂载前拦截重复标签页并广播目标 `clause_id` / `anchor_uri` + 自动 `window.close()`），主窗口收到广播后通过路由无刷新直达 `ReaderPanel` 并驱动 `#D93025` 红箭头精准定位高亮。
+3. **极简多宿主配置分发**：
+   - 仅输出零 UI 的各宿主 `SKILL.md` 与标准 `stdio` `.mcp.json` 接入片段。

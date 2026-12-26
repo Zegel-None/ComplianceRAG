@@ -2,7 +2,7 @@
 
 ## 1. 交付概览与核心承诺兑现
 
-`ComplianceRAG`（v0.1.1）已完成单机全离线多体裁合规知识库引擎（Track A）、物理只读 KB 边界与沙盒双向审稿 MCP 服务（Track B）、四面板离线 Web 工作台（Track C）以及黑盒真语料评测靶场（`bench/`）的全量总装封板：
+`ComplianceRAG`（v0.1.1）已完成单机全离线多体裁合规知识库引擎（Track A）、物理只读 KB 边界与引证核验 MCP 服务（Track B）、四面板离线 Web 工作台（Track C）以及黑盒真语料评测靶场（`bench/`）的全量总装封板：
 
 - **100% 宽松开源协议合规（零 AGPL）**：运行时与 `.venv`（Python 3.12.14）物理卸载 `pymupdf`（`fitz`），全仓 AST 扫描 `0` 处 `pymupdf/fitz` 导入；PDF 渲染切图与合成统一采用 `pypdfium2` + `pypdf` + `betteroffice-docx`（Apache-2.0 / BSD / MIT）。
 - **零伪哈希向量与零静默兜底**：全仓物理清除 `_hash_embed_one` 与硬编码双语词对表，默认在 **`NVIDIA GeForce RTX 4080 SUPER`（16GB CUDA GPU）** 上按需唤醒 **GPU 三核（`RAG-OCR` + CUDA `Qwen3-Embedding-0.6B` + CUDA `Qwen3-Reranker-0.6B`）**，并在 `$env:COMPLIANCE_RAG_REQUIRE_REAL_ENGINES="1"` 反作弊门禁下通过全量 `pytest` 与 `bench/`（`0 failed, 0 skipped`）。
@@ -15,20 +15,20 @@
 ```
                  +-------------------------------------------------------+
                  |        packages/integration_server (FastAPI)          |
-                 |  /workbench/* (SPA) | /api/v1/* (24) | /mcp & stdio   |
+                 |  /workbench/* (SPA) | /api/v1/* (22) | /mcp & stdio   |
                  +-----------+-------------------+---------------+-------+
                              |                   |               |
-              读写生命周期管理 |                   | mode=ro 只读   | 物理分库 (TTL + VACUUM)
+              读写生命周期管理 |                   | mode=ro 只读   | 无状态引证核验
                              v                   v               v
                  +-----------------------+   +-------+   +-------------------------------+
                  | Track A: CoreKbService|   |ReadOnly|   | Track B: TrackBAuditEngine    |
-                 | kb_store.db (WAL)     |<--+CoreKb |   | ephemeral_sandbox.db          |
-                 | lance_store/ (1024-d) |   +-------+   | 10雷审稿/批注/红线对比/引证核验 |
-                 | vault/<doc_id>/       |               +---------------+---------------+
-                 +---+-------+-------+---+                               |
-                     |       |       |                                   |
-        +------------+       |       +---------------+                   |
-        v                    v                       v                   v
+                 | kb_store.db (WAL)     |<--+CoreKb |   | CitationPostChecker           |
+                 | lance_store/ (1024-d) |   +-------+   | 3只读工具 + compliance_qa     |
+                 | vault/<doc_id>/       |               +-------------------------------+
+                 +---+-------+-------+---+
+                     |       |       |
+        +------------+       |       +---------------+
+        v                    v                       v
   +-----------+      +---------------+       +-------------------------------+
   | omega-ir  |      |   RAG-OCR     |       |   RAG-Retrieval + RAG-Office  |
   | v1.2 契约 |      | 常驻热 GPU 桥 |       | CUDA Qwen3-Embed-0.6B (1024d) |
@@ -40,8 +40,8 @@
 | 上游引擎（同级只读） | ComplianceRAG 对接模块 | 利旧核心能力与工程边界 |
 |---|---|---|
 | **`omega-ir` v1.2** | `packages/track_a_core_kb/{hashing,extractors,sqlite_kb}.py` | 标准号归一化、`omega://` AnchorURI v1、内容哈希 `normative_digest` 与状态哈希 `meta_hash` 分离（换版 `ACTIVE -> SUPERSEDED` 零向量重算），落库 `table_assets / table_cells / metrics / page_manifests / artifacts / handoff_manifests / jtms_rev_adj` 等 9 张结构化表。 |
-| **`RAG-OCR`** | `packages/track_a_core_kb/bridges/ocr_worker_bridge.py`、`packages/track_b_audit_mcp/slicer.py` | Win32 Job Object 托管独立 `.venv` 下 `rag_ocr.batch_worker` 热驻留进程；电子矢量标准正常附图 `0` 误报告警，扫描/异常页导出真 `crop.png` 与 `overlays` 坐标进入 1:1 抽检台，批处理完立即退出释放显存至 `0.0 MB`。 |
-| **`RAG-Office`** | `packages/track_a_core_kb/bridges/office_bridge.py`、`packages/track_b_audit_mcp/{slicer,docx_comments}.py` | `.docx` 基于 `docx-scalpel` + OMML->LaTeX 提取 `<w:numPr>` 自动编号、`<w:sdt>` 控件与跨行表格，审稿导出正文词句级与 `<w:tc>/<w:p>` 表格单元格级三段式批注、`w:ins/w:del` 修订及原生双稿红线对比；`.xlsx` 基于 Rust 公式引擎自动捕获 `CACHE_STALE_DRIFT` 脏缓存漂移（全仓 `0` 处 `xml.etree.ElementTree`）。 |
+| **`PaddleOCR-VL-1.8` / `RAG-OCR`** | `packages/track_a_core_kb/{docx_reconstruct,ocr_self_check_shield,ocr_qa_gate,ocr_qa_visual,twin_manifest}.py`、`bridges/{paddleocr_vl_worker,ocr_worker_bridge,ocr_postprocess}.py` | 默认由 Win32 Job Object + NVML 占空比限流托管本机离线 GPU `PaddleOCR-VL-1.8 (0.9B)` + `PP-DocLayoutV4`（兼容 PDF 与单页图片，亦支持切回 `RAG-OCR`），构建 100% 原生可编辑 `.docx` 经无头 LibreOffice 产出 `reconstructed_ocr.pdf`，通过 `D1-D9` 九维机械自检盾与三级自动自愈闭环（37 篇难题集 + 15 篇五大类靶场全通），退出后释放显存至 `0.0 MB`。 |
+| **`RAG-Office`** | `packages/track_a_core_kb/bridges/office_bridge.py` | `.docx` 基于 `docx-scalpel` + OMML->LaTeX 提取 `<w:numPr>` 自动编号、`<w:sdt>` 控件与跨行表格并生成离线 HTML/PNG 预览；`.xlsx` 基于 Rust 公式引擎自动捕获 `CACHE_STALE_DRIFT` 脏缓存漂移（全仓 `0` 处 `xml.etree.ElementTree`）。 |
 | **`RAG-Retrieval`** | `packages/track_a_core_kb/{lance_index,search,chemical_aliases}.py`、`bridges/gpu_rerank_{bridge,worker}.py` | 1:1 对齐 23 列 `RAG_CHUNKS_SCHEMA`（`1024` 维）与离线结巴双字段 Tantivy BM25；默认启用 RTX 4080 SUPER CUDA `llama-gpu\llama-server.exe -ngl 99`（`Qwen3-Embedding-0.6B-Q8_0.gguf`）+ 受管 CUDA `Qwen3-Reranker-0.6B`（`bfloat16` `z_yes - z_no` 温度校准融合）+ `table_row_slice` 切片聚合 + 多源防霸榜配额（I-3）+ `AbstainGate` 三重拒答 + 危化品/特气俗称词桥。 |
 
 ---
@@ -66,14 +66,14 @@
 |---|---|---|---|---|
 | **Module A：真 PDF 版面与 `RAG-OCR` 酷刑关**（`34.33 s`） | `RAG-OCR\难题集` 3 部真 PDF（`GB/T 48167-2026` 矢量带附图、`GB/T 686-2023` 扫描化学试剂、`GB/T 20206-2006_已废止`） | 电子矢量正常附图误报数 = `0`；异常页真 PNG `crop.png` + `overlays`；条款/表限值召回与深链；`Range: bytes=0-1023` `206`；批后显存 `0.0 MB` | 误报 **`0`**；切图与 `overlays` `100%` 有效；4 组召回与深链 **`4/4`**；`Range 206` **`3/3`**；批后与退出显存 **`0.0 MB`** | **PASS（7/7）** |
 | **Module B：5 部真 EHS 国标全文 + 外标 + 16 节 SDS 混合召回与拒答关**（`99.58 s`） | `<BENCH_CORPUS_DIR>\domain_gb_ocr_corpus` 5 部完整真国标（`GB 30871-2022`、`GB 15603-2022`、`GB 39800.1-2020`、`GB 2894-2025`、`GB 18597-2023`）+ `SEMI S2 / NFPA 318` + 5 份 16 节 SDS + 修改单 + 4 级属地政策，共 **28 道考题** | `Recall@5 >= 0.90`；SDS 8/9 节跨化学品串味率 `== 0.0%`；4 道库外虚构标准/无关问题 `negative_fpr == 0.0`；外部 handoff `figures/*` & `alerts/*` 入 `vault/` 真 PNG 可读；GPU 向量+重排双激活且退出显存 `0.0 MB` | **`Recall@5 = 1.0000`（`28/28` 全中）**；SDS 串味率 **`0.0000`（`0/24`）**；拒答误报率 **`0.0000`（`4/4` 拒答）**；建库耗时 **`31.90 s`**；`embed_device=cuda`、`rerank_device=cuda:0`；退出显存 **`0.0 MB`** | **PASS（8/8）** |
-| **Module C：多企业隔离 + Word/Excel 10 雷双向审稿 + 分包备份还原闭环**（`47.50 s`） | 虚构企业 A（`320571`）与企业 B（`320500`）+ 带 `<w:numPr>` 家规 `.docx` + 10 雷承包商方案 `.docx`（含自动编号、OMML、表格违规、负面承诺、前后矛盾、缺件）+ 脏公式台账 `.xlsx` + `v2` 重审稿 + 制度换版稿 | 租户隔离 `100%`；负面承诺防误核销 `100%`；Excel `CACHE_STALE_DRIFT` 捕获 `100%`；三段式批注含表格单元格且 `0` 落第 0 段；原生红线对比有效；`CitationPostCheck` 拦假 `100%` / 缺件误杀 `0%`；`kb_store.db` 零污染；`PERSONAL_GENERAL_ONLY` 零泄密且空实例还原成功；沙盒物理字节清零 | 隔离 **`100%`**；2 处负面承诺全拦截；`D2` 脏缓存 `0.3 vs 2.4` 精准捕获；导出 **10 条**批注（表格单元格 **3 条**，第 0 段 **0 条**）；红线修订 **14 处**；`kb_store.db` 指纹零变化；新实例还原热修重放通过；`VACUUM` 后敏感字节 **`0` 残留** | **PASS（13/13）** |
-| **Module D：Stage 5 真实独立进程与双通道 MCP 冒烟终验**（`25.80 s`） | `subprocess.Popen` 独立启动 `python -m packages.integration_server serve` + 独立 `mcp-stdio` 子进程 | `/healthz`；4 个 `/workbench/*` SPA 路由与 JS/CSS/`pdf.worker` 静态资源；OpenAPI 24 路由 1:1 全等；HTTP `/mcp` + `mcp-stdio` 握手/Prompts/6 工具全通；关停后 `0` 残留进程与 `0.0 MB` 显存 | 4 个 SPA 路由与离线静态包全 `200`；OpenAPI **24/24** 全等；HTTP `/mcp` 与 `mcp-stdio` 6 工具 + 2 Prompts 全通；关停后残留 PID **`0`**、残留显存 **`0.0 MB`** | **PASS（7/7）** |
+| **Module C：多企业租户隔离 + 只读 MCP 引证护栏 + 分包备份还原闭环** | 虚构企业 A（`320571`）与企业 B（`320500`）+ 带 `<w:numPr>` 家规 `.docx` + 历史归档 | 租户隔离 `100%`；现行家规召回与历史归档默认静默；`CitationPostCheck` 拦假 `100%` / 缺件误杀 `0%`；`kb_store.db` 物理只读零污染；`PERSONAL_GENERAL_ONLY` 零泄密且空实例还原成功 | 隔离 **`100%`**；现行家规精准召回、历史归档零误混入；`CitationPostCheck` 伪造条文 `100%` 拦截、缺件汇报 `0%` 误杀；`kb_store.db` 指纹零变化；新实例还原热修重放通过 | **PASS（8/8）** |
+| **Module D：Stage 5 真实独立进程与双通道 MCP 冒烟终验** | `subprocess.Popen` 独立启动 `python -m packages.integration_server serve` + 独立 `mcp-stdio` 子进程 | `/healthz`；4 个 `/workbench/*` SPA 路由与 JS/CSS/`pdf.worker` 静态资源；OpenAPI 22 路由 1:1 全等；HTTP `/mcp` + `mcp-stdio` 握手/`compliance_qa`/3 只读工具全通；关停后 `0` 残留进程与 `0.0 MB` 显存 | 4 个 SPA 路由与离线静态包全 `200`；OpenAPI **22/22** 全等；HTTP `/mcp` 与 `mcp-stdio` 3 只读工具 + 1 Prompt 全通；关停后残留 PID **`0`**、残留显存 **`0.0 MB`** | **PASS（7/7）** |
 
 ---
 
-## 5. 锁定接口清单（24 路由 + 6 工具契约 1:1 对齐）
+## 5. 锁定接口清单（22 路由 + 3 只读工具契约 1:1 对齐）
 
-### 5.1 Web 工作台 REST API（24 个强类型端点，前缀 `/api/v1`）
+### 5.1 Web 工作台 REST API（22 个强类型端点，前缀 `/api/v1`）
 
 | 面板域 | 方法与路径 | 功能说明 |
 |---|---|---|
@@ -81,19 +81,16 @@
 | **OCR 1:1 抽检台** | `GET /ocr-review/queue`、`GET /ocr-review/{alert_id}/reconstruct`、`GET /ocr-review/{alert_id}/crop.png`、`POST /ocr-review/{alert_id}/resolve` | 低置信度/误切告警队列、原页切图 PNG 流式读取、强类型 `overlays` 坐标回拼预览、人工核销/忽略闭环 |
 | **深链阅读器与热修** | `GET /reader/clause`、`GET /reader/raw-pdf/{doc_id}`、`GET /reader/artifacts/{artifact_id}`、`POST /reader/hotfix`、`PATCH /clauses/{clause_id}/mute` | `anchor_uri/clause_id` 深链定位（已删源文档友好返回 `SOURCE_REMOVED_BY_USER`）、支持 HTTP `Range 206` 的托管原件 PDF 流、附图 PNG / Office HTML 预览流、`TEXT_FIX` 与 `IMAGE_TO_TEXT` 原地热修（保留子探针并单卡增量重算 1024 维向量）、单条款噪音屏蔽 |
 | **多企业与黄灯笔记** | `GET /enterprises`、`PUT /enterprises`、`POST /enterprises/{enterprise_id}/activate`、`GET /notes`、`PUT /notes` | 极简企业档案切换（激活态驱动 `GB/T 2260` 属地向上级联）、`PERSONAL_GENERAL` 与 `ENTERPRISE_PRIVATE` 双层隔离书签笔记、零 N+1 文档变更黄灯提示与 `ack_change_alert` 一键消灯 |
-| **备份还原、沙盒与宿主** | `POST /backup/export`、`POST /backup/restore`、`GET /sandbox/status`、`POST /sandbox/purge`、`POST /host/pick-paths` | 分包导出（`PERSONAL_GENERAL_ONLY` 严格剥离全部企业私有资产）与 ZIP 导入热修重放、临时审稿沙盒实时倒计时状态与一键 `DELETE + wal_checkpoint(TRUNCATE) + VACUUM` 物理清零、桌面宿主原生文件选择器安全降级 |
+| **分包备份还原与宿主桥** | `POST /backup/export`、`POST /backup/restore`、`POST /host/pick-paths` | 分包导出（`PERSONAL_GENERAL_ONLY` 严格剥离全部企业私有资产）与 ZIP 导入热修重放、桌面宿主原生文件选择器安全降级 |
 
 ### 5.2 通用 Agent MCP 接口（`POST /mcp` Streamable HTTP & `mcp-stdio`）
 
-- **物理只读隔离**：MCP 侧注入 `ReadOnlyCoreKb`（SQLite `?mode=ro` + `PRAGMA query_only = ON`，LanceDB 写方法硬抛 `PermissionError`），任何审稿操作绝对零污染 `kb_store.db`。
-- **6 个锁定工具**：
+- **物理只读隔离**：MCP 侧注入 `ReadOnlyCoreKb`（SQLite `?mode=ro` + `PRAGMA query_only = ON`，LanceDB 写方法硬抛 `PermissionError`），所有 MCP 调用绝对零污染永久库 `kb_store.db`。
+- **3 个只读锁定工具**：
   1. `get_active_enterprise_context`：首步加载当前激活企业、属地级联链（如 `320571 -> CN/320000/320500/320571`）、背景备注与未闭环 `OPEN_TODO` 笔记。
   2. `search_compliance_kb`：四路混合召回 + GPU `Qwen3-0.6B` 向量/重排 + 双轨（`CN_ONLY / INTL_ONLY / DUAL_COMPARE`）+ 危化品俗称词桥 + `AbstainGate` 拒答 + 脱敏联网检索词建议。
-  3. `stage_ephemeral_audit_doc`：将待审 `.docx / .xlsx / .pdf / .md` 切片写入 `ephemeral_sandbox.db`，区分 `NEW_OR_FULL_REVISION`（重置覆盖账本）与 `SUPPLEMENT_ATTACHMENT`（续接并顺延根文档 TTL），自动识别已入库家规、缺件支线、负面承诺与 Excel `CACHE_STALE_DRIFT`。
-  4. `get_ephemeral_audit_slices`：分页拉取待审草稿确定性切片与定位器（含 `<w:numPr>` 编号与 OMML 公式 LaTeX）。
-  5. `update_ephemeral_audit_ledger`：增量写入审稿发现、拦截负面承诺违规核销，并按需导出三段式批注 `.docx`（正文词句级 + 表格单元格级锚定）与原生 Word 红线对比 `.docx`。
-  6. `verify_output_citations`：输出前确定性引证门禁，100% 拦截未检索编造法条与未知 `anchor_uri`，对已登记缺件汇报零误杀。
-- **2 个原生 MCP Prompts + 便携 Skill**：`compliance_qa`、`audit_long_document`（及 `initialize.result.instructions`），配套 [`skills/compliancerag-advisor/SKILL.md`](skills/compliancerag-advisor/SKILL.md)（通过 `agnix --target antigravity` `0 error` 校验）。
+  3. `verify_output_citations`：输出前确定性引证门禁，100% 拦截未检索编造法条与未知 `anchor_uri`，对已登记缺件汇报零误杀。
+- **1 个原生 MCP Prompt + 便携 Skill**：`compliance_qa`（及 `initialize.result.instructions`），配套 [`skills/compliancerag-advisor/SKILL.md`](skills/compliancerag-advisor/SKILL.md)（通过 `agnix --target antigravity` `0 error` 校验）。
 
 ---
 

@@ -13,3 +13,5 @@ dist/
 .codegraph/
 .srclight/
 *.egg-info/
+/GEMINI_TASK.md
+/HANDOFF.md
