@@ -8,7 +8,11 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from contracts.py.models import CitationVerifyRequest, CitationVerifyResult
 
-from .ledger import normalize_doc_token
+
+def normalize_doc_token(raw: str) -> str:
+    unwrapped = raw.strip().strip("《》()（）[]【】 \t")
+    stem = re.sub(r"\.(docx|pdf|xlsx|xls|xlsb|ods|txt|md)$", "", unwrapped, flags=re.IGNORECASE)
+    return re.sub(r"[\s《》()（）\[\]【】\-_/.,:：;；]+", "", stem).casefold()
 
 _MD_LINK_RE = re.compile(r"(?:\[\[([^\]]*)\]\]|\[([^\]]*)\])\(([^)\r\n]+)\)")
 _OMEGA_URI_RE = re.compile(r"omega://[^\s)<>`，。；;]+")

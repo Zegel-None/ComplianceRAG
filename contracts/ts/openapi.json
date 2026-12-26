@@ -1024,48 +1024,6 @@
           }
         }
       }
-    },
-    "/api/v1/sandbox/status": {
-      "get": {
-        "tags": [
-          "ComplianceRAG-Workbench"
-        ],
-        "summary": "Sandbox Status",
-        "operationId": "sandbox_status_api_v1_sandbox_status_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SandboxStatusResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/sandbox/purge": {
-      "post": {
-        "tags": [
-          "ComplianceRAG-Workbench"
-        ],
-        "summary": "Sandbox Purge",
-        "operationId": "sandbox_purge_api_v1_sandbox_purge_post",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PurgeSandboxResponse"
-                }
-              }
-            }
-          }
-        }
-      }
     }
   },
   "components": {
@@ -2151,23 +2109,6 @@
         "type": "object",
         "title": "OverlayBox"
       },
-      "PurgeSandboxResponse": {
-        "properties": {
-          "purged": {
-            "type": "boolean",
-            "title": "Purged",
-            "default": true
-          },
-          "purged_docs": {
-            "type": "integer",
-            "title": "Purged Docs",
-            "default": 0
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "title": "PurgeSandboxResponse"
-      },
       "ReaderLookupResponse": {
         "properties": {
           "status": {
@@ -2287,46 +2228,6 @@
           "review_status"
         ],
         "title": "ResolveAlertResponse"
-      },
-      "SandboxStatusResponse": {
-        "properties": {
-          "session_count": {
-            "type": "integer",
-            "title": "Session Count"
-          },
-          "doc_count": {
-            "type": "integer",
-            "title": "Doc Count"
-          },
-          "slice_count": {
-            "type": "integer",
-            "title": "Slice Count"
-          },
-          "nearest_expire_ts": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Nearest Expire Ts"
-          },
-          "ttl_seconds": {
-            "type": "integer",
-            "title": "Ttl Seconds"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "session_count",
-          "doc_count",
-          "slice_count",
-          "ttl_seconds"
-        ],
-        "title": "SandboxStatusResponse"
       },
       "ValidationError": {
         "properties": {

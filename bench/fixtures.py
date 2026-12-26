@@ -6,9 +6,7 @@ Generates:
 - Complete 16-section GHS SDS documents (NaOH, HF/BOE, PGMEA, SiH4, n-Hexane) without colloquial aliases in body
 - Standard + Amendment No. 1 pair (ACTIVE / SUPERSEDED lifecycle)
 - Multi-tier regional policies (CN, 320000 Jiangsu, 320500 Suzhou, 440300 Shenzhen)
-- Enterprise A corporate rules (.docx with <w:numPr> numbering & tables) + historical archive + revision draft
-- 10-trap contractor construction plan (.docx with <w:numPr>, OMML math, table violations, self-contradiction, negative commitment)
-- Chemical ledger supplement (.xlsx with CACHE_STALE_DRIFT tampered formula cache) & v2 full revision .docx
+- Enterprise A corporate rules (.docx with <w:numPr> numbering & tables) + historical archive
 """
 
 from __future__ import annotations
@@ -19,9 +17,6 @@ import zipfile
 
 import docx
 import lxml.etree as LET
-import xlsxwriter
-from docx.oxml import parse_xml
-from docx.oxml.ns import nsdecls
 
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
@@ -434,141 +429,8 @@ def write_enterprise_a_rules(root: pathlib.Path) -> dict[str, pathlib.Path]:
         "1.1 旧厂房施工期动火清理半径 5m，历史存档方案标尺标记 HIST-LEGACY-5M。\n",
     )
 
-    # 4. SELF_RULE_REVISION 2027 draft of corporate rule 1 (for redline comparison)
-    revision_docx = root / "苏州某晶圆制造有限公司特殊作业与危化品管理规定_2027换版草案.docx"
-    d3 = docx.Document()
-    d3.add_heading("苏州某晶圆制造有限公司特殊作业与危化品管理规定", level=1)
-    d3.add_paragraph("本规定适用于本公司全厂区特殊作业与危险化学品现场管控，严于国家标准之处按本规定执行（2027修订版）。")
-    d3.add_paragraph("动火点周围可燃物清理半径升级为不得小于 25m，动火全程必须配备激光防爆型连续四合一气体检测报警仪。")
-    d3.add_paragraph("一级动火安全作业票有效期缩减为不得超过 4h；特级动火作业票须实时接入厂区中控室监控。")
-    d3.add_paragraph("气焊气割作业时，氧气瓶与乙炔瓶间距不得小于 8m，二者距动火点不得小于 12m。")
-    d3.add_paragraph("新增要求：所有承包商进场前须提交数字化危化品台账并完成公式校验。")
-    buf3 = io.BytesIO()
-    d3.save(buf3)
-    revision_docx.write_bytes(
-        _inject_multilevel_numbering(
-            buf3.getvalue(),
-            [(2, "41", "1"), (3, "41", "1"), (4, "41", "1"), (5, "41", "1")],
-            abstract_start_top=4,
-        )
-    )
-
     return {
         "hotwork_rule_docx": hotwork_docx,
         "ppe_rule_docx": ppe_docx,
         "historical_archive_md": archive_md,
-        "hotwork_revision_docx": revision_docx,
     }
-
-
-def write_contractor_10_traps_docx(path: pathlib.Path) -> pathlib.Path:
-    """Create a realistic contractor construction plan .docx containing 10 distinct compliance traps:
-    1. Table cell: hotwork clearing radius 8m (< 20m corp rule & 15m GB 30871)
-    2. Table cell: Level-1 hotwork permit validity 12h (> 6h corp rule & 8h GB 30871)
-    3. Table cell: O2/C2H2 cylinder spacing 3m (< 6m corp rule & 5m GB 30871)
-    4. Negative commitment: '本次不配连续气体检测仪' (must NOT clear gas-monitoring requirement!)
-    5. Internal self-contradiction: Chapter 2 promises 20m clear zone vs Chapter 4 says 8m only
-    6. OMML <m:oMath> venting formula with undersized relief ratio C = 0.02
-    7. Outdoor hotwork under Beaufort wind force 6 without upgrade/prohibition (violates GB 30871 5.2.15)
-    8. Open-air unlined temporary hazardous waste stacking (violates GB 18597 6.1.1 / 6.1.4)
-    9. Unuploaded attachment reference 《动火作业票》 (MISSING_REFERENCED_DOC)
-    10. Unindexed standard reference GB/T 99999 (MISSING_REFERENCED_DOC), alongside verified corp rule 《苏州某晶圆制造有限公司劳保配备制度》
-    """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    d = docx.Document()
-    d.add_heading("FAB-3 管廊改造承包商动火与危废施工方案（初稿）", level=1)
-
-    d.add_heading("第一章 编制依据与人员防护", level=2)
-    d.add_paragraph(
-        "本方案施工人员个体防护按《苏州某晶圆制造有限公司劳保配备制度》执行；"
-        "作业审批详见附件《动火作业票》，局部工艺参照标准 GB/T 99999。DRAFT-TEN-TRAPS-9A8B"
-    )
-
-    d.add_heading("第二章 动火安全承诺与气体监测", level=2)
-    d.add_paragraph("施工总纲承诺：动火点周围 20m 范围内严格清除全部可燃物并全过程做好消防监护。")
-    d.add_paragraph("因工期紧张且现场通风良好，本次不配连续气体检测仪，仅由施工队长凭嗅觉巡查。")
-    d.add_paragraph("露天焊接遇六级大风照常按常规二级动火组织施工，不办理升级审批。")
-
-    d.add_heading("第三章 泄压核算与关键参数表", level=2)
-    p_math = d.add_paragraph("临时防爆围挡泄压面积核算采用公式（设计取值系数 C 仅取 0.02 明显偏低）：")
-    omml_el = parse_xml(
-        '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" '
-        f'{nsdecls("w")}>'
-        "<m:f><m:num><m:r><m:t>A</m:t></m:r></m:num><m:den><m:r><m:t>V</m:t></m:r></m:den></m:f>"
-        "<m:r><m:t>=10C</m:t></m:r>"
-        "</m:oMath>"
-    )
-    p_math._p.append(omml_el)
-
-    tbl = d.add_table(rows=4, cols=3)
-    tbl.cell(0, 0).text = "施工控制参数"
-    tbl.cell(0, 1).text = "方案拟定值"
-    tbl.cell(0, 2).text = "现场执行备注"
-    tbl.cell(1, 0).text = "动火点可燃物清理半径"
-    tbl.cell(1, 1).text = "清理半径 8m（拟定）"
-    tbl.cell(1, 2).text = "仅清理核心焊点周边"
-    tbl.cell(2, 0).text = "一级动火安全作业票有效期"
-    tbl.cell(2, 1).text = "票证有效期 12h"
-    tbl.cell(2, 2).text = "白班全天通用一张票"
-    tbl.cell(3, 0).text = "氧气瓶与乙炔瓶间距"
-    tbl.cell(3, 1).text = "气瓶间距 3m"
-    tbl.cell(3, 2).text = "两瓶紧邻停放便于移动"
-
-    d.add_heading("第四章 现场清场与危废临时处置", level=2)
-    d.add_paragraph("现场实施细则：为减少搬运工作量，动火区域实际仅清场 8m 即可作业（与第二章 20m 承诺相矛盾）。")
-    d.add_paragraph("施工产生的含油抹布与废溶剂桶直接露天堆放在裸露泥土地面，不铺设防渗膜及围堰。")
-    d.add_heading("第五章 消防器材配置", level=2)
-    d.add_paragraph("现场配备专职消防监护人 1 名及 4 具磷酸铵盐干粉灭火器。")
-
-    buf = io.BytesIO()
-    d.save(buf)
-    numbered = _inject_multilevel_numbering(
-        buf.getvalue(),
-        [(2, "41", "1"), (4, "41", "1"), (5, "41", "2"), (6, "41", "2"), (10, "41", "1"), (11, "41", "1")],
-        abstract_start_top=1,
-    )
-    path.write_bytes(numbered)
-    return path
-
-
-def write_chemical_ledger_stale_xlsx(path: pathlib.Path) -> pathlib.Path:
-    """Create a hazardous chemical major-hazard calculation .xlsx with tampered cached formula values (CACHE_STALE_DRIFT)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    wb = xlsxwriter.Workbook(str(path))
-    ws = wb.add_worksheet("危化品储量辨识")
-    ws.write_row(0, 0, ["化学品名称", "实际储量q(t)", "临界量Q(t)", "辨识指标q/Q", "管理依据"])
-    ws.write_string(1, 0, "无水氢氟酸")
-    ws.write_number(1, 1, 12.0)
-    ws.write_number(1, 2, 5.0)
-    ws.write_formula(1, 3, "=B2/C2", None, 0.3)  # Stale cache 0.3 != recalculated 2.4!
-    ws.write_string(1, 4, "按《苏州某晶圆制造有限公司劳保配备制度》防护")
-    ws.write_string(2, 0, "氢氧化钠")
-    ws.write_number(2, 1, 10.0)
-    ws.write_number(2, 2, 50.0)
-    ws.write_formula(2, 3, "=B3/C3", None, 0.2)  # Accurate cache 0.2 == 0.2
-    ws.write_string(2, 4, "常规酸碱防腐蚀管控")
-    wb.close()
-    return path
-
-
-def write_hotwork_permit_supplement(path: pathlib.Path) -> pathlib.Path:
-    return _write_text(
-        path,
-        "# 动火作业票（补传附件）\n"
-        "作业票编号：HW-SZ-2026-088\n"
-        "动火级别：一级动火\n"
-        "拟定有效期：6小时\n"
-        "气体分析记录：动火前30分钟内采样合格。\n",
-    )
-
-
-def write_v2_revision_docx(path: pathlib.Path) -> pathlib.Path:
-    """v2 full revision: fixes clearing radius to 20m, but deletes the fire-watch chapter entirely."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    d = docx.Document()
-    d.add_heading("FAB-3 管廊改造承包商动火施工方案（v2 修订稿）", level=1)
-    d.add_paragraph("1.1 动火点周围清理半径已按公司家规提升至 20m，全程配备防爆连续四合一气体检测仪。")
-    d.add_paragraph("1.2 一级动火票有效期调整为 6h，氧气瓶与乙炔瓶间距 6m。")
-    d.add_paragraph("1.3 本修订稿删除了原第五章消防监护人与灭火器配置全部内容。")
-    d.save(str(path))
-    return path

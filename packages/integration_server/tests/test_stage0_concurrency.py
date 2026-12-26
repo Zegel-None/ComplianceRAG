@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: MIT
 """Stage 0 bleedfix & concurrency stress tests:
 1. Async background batch ingest (non-blocking RUNNING + incremental progress + wait_for_job).
-2. Concurrent background ingest + 10 parallel /mcp requests + sandbox sweeper (0 OperationalError).
-3. Sandbox read-path zero-VACUUM + SUPPLEMENT_ATTACHMENT root TTL extension.
-4. __CONTEXT_PING__ short-circuit (background_note, open_todos, isolated recent_notes) & hotfix sub-probe preservation.
-5. Managed .runtime/data/vault/<doc_id>/ snapshot + FileResponse HTTP Range (206 Partial Content).
+2. Concurrent background ingest + 10 parallel read-only /mcp requests + job progress poller (0 OperationalError).
+3. __CONTEXT_PING__ short-circuit (background_note, open_todos, isolated recent_notes) & hotfix sub-probe preservation.
+4. Managed .runtime/data/vault/<doc_id>/ snapshot + FileResponse HTTP Range (206 Partial Content).
 """
 
 from __future__ import annotations
@@ -18,18 +17,14 @@ import httpx
 import pytest
 from _support import ComplianceRagClient, make_fake_workbench_dist, make_gb50016_pdf
 
-from contracts.py.enums import AuditReviewMode, BackupExportScope, SubmissionKind
-from contracts.py.models import EphemeralStageRequest
+from contracts.py.enums import BackupExportScope
 from packages.integration_server import IntegrationSettings, create_app
 from packages.integration_server.app import build_runtime, close_runtime
 from packages.track_a_core_kb.tests._pdf_helpers import write_multipage_vector_pdf
-from packages.track_b_audit_mcp.ledger import AuditHandoffService
-from packages.track_b_audit_mcp.sandbox_db import EphemeralSandboxStore
-from packages.track_b_audit_mcp.slicer import parse_draft_file
 
 
 @pytest.mark.asyncio
-async def test_concurrent_background_ingest_10_mcp_requests_and_sandbox_sweep(
+async def test_concurrent_background_ingest_and_10_mcp_requests(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -39,8 +34,6 @@ async def test_concurrent_background_ingest_10_mcp_requests_and_sandbox_sweep(
     cfg = IntegrationSettings(
         data_dir=tmp_path / "data",
         workbench_dist=make_fake_workbench_dist(tmp_path / "web" / "dist"),
-        sandbox_ttl_seconds=3600,
-        sandbox_sweep_seconds=3600,
     )
     app = create_app(cfg)
     rt = build_runtime(cfg)
@@ -91,16 +84,6 @@ async def test_concurrent_background_ingest_10_mcp_requests_and_sandbox_sweep(
                     encoding="utf-8",
                 )
 
-            draft_files: list[pathlib.Path] = []
-            for idx in range(10):
-                dp = tmp_path / "drafts" / f"draft_{idx}.txt"
-                dp.parent.mkdir(parents=True, exist_ok=True)
-                dp.write_text(
-                    f"# 第一章 动火方案 {idx}\n1.1 现场参照 GB 30871-2022 执行连续气体检测（会话 {idx}）。\n",
-                    encoding="utf-8",
-                )
-                draft_files.append(dp)
-
             # Fire non-blocking batch ingest
             r_batch = await ac.post("/api/v1/ingest/batch", json={"folder_or_file_paths": [str(batch_dir)]})
             assert r_batch.status_code == 200
@@ -128,15 +111,16 @@ async def test_concurrent_background_ingest_10_mcp_requests_and_sandbox_sweep(
                         },
                     }
                 else:
+                    seed_uri = 'omega://L2/GB308712022@2022#5.2.1?loc=pdf_bbox:{"page":1}'
                     payload = {
                         "jsonrpc": "2.0",
                         "id": 100 + worker_idx,
                         "method": "tools/call",
                         "params": {
-                            "name": "stage_ephemeral_audit_doc",
+                            "name": "verify_output_citations",
                             "arguments": {
-                                "session_id": f"conc-sess-{worker_idx}",
-                                "file_path": str(draft_files[worker_idx]),
+                                "draft_output_markdown": f"依据 GB 30871-2022 [[1]]({seed_uri}) 特级动火应连续检测（批次 {worker_idx}）。",
+                                "allowed_anchor_uris": [seed_uri],
                             },
                         },
                     }
@@ -147,19 +131,18 @@ async def test_concurrent_background_ingest_10_mcp_requests_and_sandbox_sweep(
                 assert body["result"]["isError"] is False, body["result"]["content"][0]["text"]
                 return body["result"]["structuredContent"]
 
-            async def _sweeper_and_poller() -> list[dict[str, Any]]:
+            async def _job_poller() -> list[dict[str, Any]]:
                 snapshots: list[dict[str, Any]] = []
                 for _ in range(4):
-                    await rt.audit.purge_expired_or_all(force_all=False)
                     st = await ac.get(f"/api/v1/ingest/jobs/{job_id}")
                     assert st.status_code == 200
                     snapshots.append(st.json())
                     await asyncio.sleep(0.02)
                 return snapshots
 
-            # Launch 10 concurrent /mcp requests + concurrent sandbox sweep & job progress polling simultaneously!
+            # Launch 10 concurrent /mcp requests + concurrent job progress polling simultaneously!
             mcp_tasks = [_mcp_worker(i) for i in range(10)]
-            results = await asyncio.gather(*mcp_tasks, _sweeper_and_poller())
+            results = await asyncio.gather(*mcp_tasks, _job_poller())
             assert len(results) == 11
 
             final_status = await rt.kb.wait_for_job(job_id, timeout=60.0)
@@ -174,78 +157,6 @@ async def test_concurrent_background_ingest_10_mcp_requests_and_sandbox_sweep(
     finally:
         close_runtime(rt)
 
-
-@pytest.mark.asyncio
-async def test_sandbox_read_has_no_vacuum_and_supplement_extends_root_ttl(tmp_path: pathlib.Path) -> None:
-    now_box = [1_800_000_000]
-    db_path = tmp_path / "ephemeral_sandbox.db"
-    store = EphemeralSandboxStore(db_path, default_ttl_seconds=3600, clock=lambda: now_box[0])
-
-    executed_sql: list[str] = []
-    store._conn.set_trace_callback(executed_sql.append)
-    svc = AuditHandoffService(store, kb=None)
-
-    root_txt = tmp_path / "root_plan.txt"
-    root_txt.write_text("# 第一章 方案主体\n1.1 详见附件《气体监测平面图》。\n", encoding="utf-8")
-    supp_txt = tmp_path / "气体监测平面图.txt"
-    supp_txt.write_text("探头点位编号 GD-01 至 GD-08。\n", encoding="utf-8")
-
-    staged_root = await svc.stage_ephemeral_doc(
-        EphemeralStageRequest(
-            session_id="ttl-extend-sess",
-            file_path=str(root_txt),
-            review_mode=AuditReviewMode.SUBORDINATE_PLAN,
-            submission_kind=SubmissionKind.NEW_OR_FULL_REVISION,
-        )
-    )
-    root_doc_id = staged_root["root_ephemeral_doc_id"]
-    ledger_id = staged_root["ledger_id"]
-    assert staged_root["expires_at"] == 1_800_003_600
-
-    # Clear SQL trace and verify read methods emit ZERO DELETE / VACUUM statements
-    executed_sql.clear()
-    assert store.get_doc(root_doc_id) is not None
-    assert len(store.list_slices_for_docs([root_doc_id])) >= 1
-    assert store.get_ledger(ledger_id) is not None
-    assert len(store.list_session_ledgers("ttl-extend-sess")) == 1
-    upper_sql = "\n".join(executed_sql).upper()
-    assert "VACUUM" not in upper_sql
-    assert "DELETE FROM" not in upper_sql
-
-    # Advance 2500s, stage SUPPLEMENT_ATTACHMENT -> new supplement expires at t0+6100, root must also extend to >= t0+6100!
-    now_box[0] += 2500
-    staged_supp = await svc.stage_ephemeral_doc(
-        EphemeralStageRequest(
-            session_id="ttl-extend-sess",
-            file_path=str(supp_txt),
-            review_mode=AuditReviewMode.SUBORDINATE_PLAN,
-            submission_kind=SubmissionKind.SUPPLEMENT_ATTACHMENT,
-        )
-    )
-    assert staged_supp["ledger_id"] == ledger_id
-    supp_exp = staged_supp["expires_at"]
-    assert supp_exp == 1_800_000_000 + 2500 + 3600
-
-    # Advance clock past original root expiry (t0 + 4000 > t0 + 3600), root ledger & root slices must STILL be alive!
-    now_box[0] = 1_800_000_000 + 4000
-    root_doc_after = store.get_doc(root_doc_id)
-    assert root_doc_after is not None
-    assert root_doc_after["expires_at"] >= supp_exp
-    slices_bundle = await svc.get_audit_slices(ledger_id, offset=0, limit=20)
-    assert slices_bundle["total_slices"] >= 2
-
-    # Advance past extended expiry -> reads filter out without VACUUM, then explicit purge runs VACUUM
-    now_box[0] = supp_exp + 10
-    executed_sql.clear()
-    assert store.get_doc(root_doc_id) is None
-    assert store.get_ledger(ledger_id) is None
-    assert "VACUUM" not in "\n".join(executed_sql).upper()
-
-    sha, raw_slices = parse_draft_file(root_txt)
-    _ = (sha, raw_slices)
-    assert store.purge_expired_or_all(force_all=False) == 2
-    assert "VACUUM" in "\n".join(executed_sql).upper()
-    store.close()
 
 
 def test_context_ping_short_circuit_and_hotfix_preserves_subprobes(
@@ -431,7 +342,9 @@ def test_vault_snapshot_survives_external_delete_and_supports_pdf_range(
     docs = compliancerag.api("GET", "/docs")
     doc_id = docs[0]["doc_id"]
 
-    vault_files = list((settings.data_dir / "vault" / doc_id).glob("*.pdf"))
+    vault_files = [
+        p for p in (settings.data_dir / "vault" / doc_id).glob("*.pdf") if p.name.lower() != "reconstructed_ocr.pdf"
+    ]
     assert len(vault_files) == 1 and vault_files[0].is_file()
 
     # Physically remove external source folder to simulate user moving/deleting incoming downloads

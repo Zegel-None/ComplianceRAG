@@ -73,9 +73,8 @@ def _print_summary(report: dict[str, Any]) -> None:
             )
         elif key == "c":
             print(
-                f"    Metrics: Traps={mod.get('traps_planted')} | "
-                f"Comments={mod.get('comments_exported')} (Table={mod.get('table_cell_comments')}, Para0={mod.get('body_comments_on_para0')}) | "
-                f"Excel_Drifts={mod.get('excel_formula_drifts_caught')} | Redline_Revs={mod.get('redline_revisions_count')}"
+                f"    Metrics: Fake_Citations_Blocked={mod.get('fake_citations_blocked')} | "
+                f"Missing_Docs_Verified={mod.get('allowed_missing_docs_verified')}"
             )
         elif key == "d":
             print(

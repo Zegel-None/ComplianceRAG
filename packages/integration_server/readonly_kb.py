@@ -159,7 +159,7 @@ class ReadOnlyCoreKb:
         self.kb.close()
 
     def get_document_meta(self, doc_id: str) -> dict[str, Any] | None:
-        """Read-only lookup of a document's metadata row (e.g., source_file_path for SELF_RULE_REVISION redline)."""
+        """Read-only lookup of a document's metadata row from kb_store.db."""
         with self.kb.ephemeral_connection() as conn:
             row = conn.execute("SELECT * FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
             return dict(row) if row is not None else None

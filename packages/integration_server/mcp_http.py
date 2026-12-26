@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""MCP transports for the Track B 6-tool server: Streamable-HTTP style `POST /mcp` + stdio helper."""
+"""MCP transports for the Track B 3-tool read-only server: Streamable-HTTP style `POST /mcp` + stdio helper."""
 
 from __future__ import annotations
 

@@ -12,7 +12,6 @@ DEFAULT_DATA_DIR = REPO_ROOT / ".runtime" / "data"
 DEFAULT_WORKBENCH_DIST = REPO_ROOT / "packages" / "track_c_web_workbench" / "dist"
 
 KB_DB_FILENAME = "kb_store.db"
-SANDBOX_DB_FILENAME = "ephemeral_sandbox.db"
 LANCE_DIRNAME = "lance_store"
 
 
@@ -27,8 +26,6 @@ class IntegrationSettings:
     port: int = 18765
     data_dir: pathlib.Path = DEFAULT_DATA_DIR
     workbench_dist: pathlib.Path = DEFAULT_WORKBENCH_DIST
-    sandbox_ttl_seconds: int = 86400
-    sandbox_sweep_seconds: int = 300
     extra_allowed_origins: tuple[str, ...] = field(default_factory=tuple)
 
     @classmethod
@@ -39,18 +36,12 @@ class IntegrationSettings:
             port=_env_int("COMPLIANCE_RAG_PORT", 18765),
             data_dir=pathlib.Path(os.environ.get("COMPLIANCE_RAG_DATA_DIR", "") or DEFAULT_DATA_DIR).resolve(),
             workbench_dist=pathlib.Path(os.environ.get("COMPLIANCE_RAG_WORKBENCH_DIST", "") or DEFAULT_WORKBENCH_DIST).resolve(),
-            sandbox_ttl_seconds=_env_int("COMPLIANCE_RAG_SANDBOX_TTL_SECONDS", 86400),
-            sandbox_sweep_seconds=_env_int("COMPLIANCE_RAG_SANDBOX_SWEEP_SECONDS", 300),
             extra_allowed_origins=extra,
         )
 
     @property
     def kb_db_path(self) -> pathlib.Path:
         return self.data_dir / KB_DB_FILENAME
-
-    @property
-    def sandbox_db_path(self) -> pathlib.Path:
-        return self.data_dir / SANDBOX_DB_FILENAME
 
     @property
     def lance_dir(self) -> pathlib.Path:

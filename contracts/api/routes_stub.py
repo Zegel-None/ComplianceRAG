@@ -32,10 +32,8 @@ from contracts.py.models import (
     NoteRecord,
     OcrAnomalyItem,
     OverlayBox,
-    PurgeSandboxResponse,
     ReconstructPreviewResponse,
     ResolveAlertResponse,
-    SandboxStatusResponse,
 )
 
 __all__ = [
@@ -54,11 +52,9 @@ __all__ = [
     "HotfixResponse",
     "NoteRecord",
     "OverlayBox",
-    "PurgeSandboxResponse",
     "ReaderLookupResponse",
     "ReconstructPreviewResponse",
     "ResolveAlertResponse",
-    "SandboxStatusResponse",
     "WorkbenchApiProtocol",
     "build_workbench_router",
     "export_openapi_schema",
@@ -143,8 +139,6 @@ class WorkbenchApiProtocol(Protocol):
     async def upsert_note(self, req: BookmarkNoteUpsertRequest) -> NoteRecord: ...
     async def export_backup(self, scope: BackupExportScope, enterprise_id: str | None) -> tuple[str, bytes]: ...
     async def restore_backup(self, zip_bytes: bytes) -> BackupRestoreResponse: ...
-    async def get_sandbox_status(self) -> SandboxStatusResponse: ...
-    async def purge_sandbox(self) -> PurgeSandboxResponse: ...
     async def pick_host_paths(self, req: HostPickPathsRequest) -> HostPickPathsResponse: ...
 
 
@@ -304,14 +298,6 @@ def build_workbench_router(gw: WorkbenchApiProtocol) -> APIRouter:
         raw = await request.body()
         zip_bytes = _extract_backup_zip_bytes(ctype, raw)
         return await gw.restore_backup(zip_bytes)
-
-    @router.get("/sandbox/status", response_model=SandboxStatusResponse)
-    async def sandbox_status() -> SandboxStatusResponse:
-        return await gw.get_sandbox_status()
-
-    @router.post("/sandbox/purge", response_model=PurgeSandboxResponse)
-    async def sandbox_purge() -> PurgeSandboxResponse:
-        return await gw.purge_sandbox()
 
     return router
 

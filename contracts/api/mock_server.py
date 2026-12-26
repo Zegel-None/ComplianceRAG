@@ -29,11 +29,9 @@ from contracts.api.routes_stub import (
     HotfixRequest,
     HotfixResponse,
     NoteRecord,
-    PurgeSandboxResponse,
     ReaderLookupResponse,
     ReconstructPreviewResponse,
     ResolveAlertResponse,
-    SandboxStatusResponse,
     build_workbench_router,
 )
 from contracts.py.enums import (
@@ -159,8 +157,6 @@ class MockWorkbenchGateway:
             )
         }
         self.notes: dict[str, NoteRecord] = {}
-        self.sandbox_doc_count = 0
-        self.sandbox_slice_count = 0
 
     def _flag_notes_for_tokens(self, tokens: set[str], hint: str) -> None:
         for nid, note in list(self.notes.items()):
@@ -386,21 +382,6 @@ class MockWorkbenchGateway:
             override_ops=ops_n,
             replayed_clauses=0,
         )
-
-    async def get_sandbox_status(self) -> SandboxStatusResponse:
-        return SandboxStatusResponse(
-            session_count=0,
-            doc_count=self.sandbox_doc_count,
-            slice_count=self.sandbox_slice_count,
-            nearest_expire_ts=None,
-            ttl_seconds=86400,
-        )
-
-    async def purge_sandbox(self) -> PurgeSandboxResponse:
-        removed = self.sandbox_doc_count
-        self.sandbox_doc_count = 0
-        self.sandbox_slice_count = 0
-        return PurgeSandboxResponse(purged=True, purged_docs=removed)
 
 
 app = FastAPI(title="ComplianceRAG Mock Workbench Server", version="0.1.1")

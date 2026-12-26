@@ -11,15 +11,11 @@ import pytest
 from _support import ComplianceRagClient
 
 from packages.integration_server.readonly_kb import ReadOnlyCoreKb
-from packages.track_b_audit_mcp.sandbox_db import EphemeralSandboxStore
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 EXPECTED_TOOLS = {
     "get_active_enterprise_context",
     "search_compliance_kb",
-    "stage_ephemeral_audit_doc",
-    "get_ephemeral_audit_slices",
-    "update_ephemeral_audit_ledger",
     "verify_output_citations",
 }
 
@@ -29,14 +25,14 @@ def test_all_contract_routes_are_mounted(compliancerag: ComplianceRagClient) -> 
     contract_ops = {(m.upper(), p) for p, ms in spec["paths"].items() for m in ms}
     live = compliancerag.http.get("/api/openapi.json").json()
     mounted = {(m.upper(), p) for p, ms in live["paths"].items() if p.startswith("/api/v1/") for m in ms}
-    assert len(contract_ops) == 24
+    assert len(contract_ops) == 22
     assert contract_ops == mounted
 
 
 def test_health_workbench_hosting_and_redirects(compliancerag: ComplianceRagClient) -> None:
     h = compliancerag.http.get("/healthz").json()
-    assert h["status"] == "ok" and h["workbench_built"] is True
-    assert h["kb_db"] != h["sandbox_db"]
+    assert set(h.keys()) == {"status", "kb_db", "workbench_built", "mcp_endpoint"}
+    assert h["status"] == "ok" and h["workbench_built"] is True and bool(h["kb_db"])
 
     r = compliancerag.http.get("/", follow_redirects=False)
     assert r.status_code == 307 and r.headers["location"] == "/workbench/"
@@ -79,7 +75,7 @@ def test_mcp_streamable_http_transport(compliancerag: ComplianceRagClient) -> No
     assert {t["name"] for t in tools} == EXPECTED_TOOLS
 
     prompts = compliancerag.rpc("prompts/list")["result"]["prompts"]
-    assert {p["name"] for p in prompts} == {"compliance_qa", "audit_long_document"}
+    assert {p["name"] for p in prompts} == {"compliance_qa"}
     qa_prompt = compliancerag.rpc("prompts/get", {"name": "compliance_qa", "arguments": {"question": "氢氟酸接触限值"}})
     assert "get_active_enterprise_context" in qa_prompt["result"]["messages"][0]["content"]["text"]
     bad_prompt = compliancerag.rpc("prompts/get", {"name": "compliance_qa", "arguments": {}})
@@ -98,11 +94,27 @@ def test_mcp_streamable_http_transport(compliancerag: ComplianceRagClient) -> No
 
 def test_origin_guard_blocks_cross_site_browser_requests(compliancerag: ComplianceRagClient) -> None:
     evil = {"Origin": "https://evil.example"}
-    assert compliancerag.http.post("/api/v1/sandbox/purge", headers=evil).status_code == 403
+    assert compliancerag.http.post("/api/v1/host/pick-paths", json={"mode": "files"}, headers=evil).status_code == 403
     assert compliancerag.http.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"}, headers=evil).status_code == 403
-    ok = compliancerag.http.post("/api/v1/sandbox/purge", headers={"Origin": "http://127.0.0.1:18765"})
-    assert ok.status_code == 200 and ok.json()["purged"] is True
+    ok = compliancerag.http.post("/api/v1/host/pick-paths", json={"mode": "files"}, headers={"Origin": "http://127.0.0.1:18765"})
+    assert ok.status_code == 200 and "supported" in ok.json()
     assert compliancerag.http.get("/api/v1/enterprises", headers=evil).status_code == 200  # safe reads stay open
+
+
+def test_healthz_loopback_cors_only(compliancerag: ComplianceRagClient) -> None:
+    dsh_origin = {"Origin": "http://127.0.0.1:3080"}
+    r_get = compliancerag.http.get("/healthz", headers=dsh_origin)
+    assert r_get.status_code == 200
+    assert r_get.headers.get("access-control-allow-origin") == "http://127.0.0.1:3080"
+    assert r_get.headers.get("vary") == "Origin"
+
+    r_opt = compliancerag.http.options("/healthz", headers={"Origin": "http://localhost:3080"})
+    assert r_opt.status_code == 204
+    assert r_opt.headers.get("access-control-allow-origin") == "http://localhost:3080"
+
+    r_evil = compliancerag.http.get("/healthz", headers={"Origin": "https://evil.example"})
+    assert r_evil.status_code == 200
+    assert "access-control-allow-origin" not in r_evil.headers
 
 
 def test_mcp_kb_view_is_physically_read_only(compliancerag: ComplianceRagClient) -> None:
@@ -112,9 +124,5 @@ def test_mcp_kb_view_is_physically_read_only(compliancerag: ComplianceRagClient)
         rt.ro_kb.kb.conn.execute("INSERT INTO enterprises(enterprise_id, enterprise_name, region_code) VALUES ('x','x','CN')")
     with pytest.raises(PermissionError):
         rt.ro_kb.lance.upsert_probes([])
-    # Track B engine and MCP facade are wired to the read-only view, never to the writable CoreKbService.
-    assert rt.audit.ledger_service._kb is rt.ro_kb
+    # MCP facade is wired strictly to the read-only view, never to the writable CoreKbService.
     assert rt.mcp.tools_facade._kb is rt.ro_kb
-    # Track B sandbox refuses to ever open kb_store.db as its database.
-    with pytest.raises(PermissionError, match="PHYSICAL_ISOLATION_VIOLATION"):
-        EphemeralSandboxStore(compliancerag.http.app.state.settings.kb_db_path)  # type: ignore[attr-defined]

@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: MIT
-"""FastAPI assembly: /api/v1 (Track A via gateway), /mcp (Track B 6-tool MCP), /workbench (Track C dist)."""
+"""FastAPI assembly: /api/v1 (Track A via gateway), /mcp (Track B 3-tool read-only MCP), /workbench (Track C dist)."""
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import logging
 import mimetypes
 import pathlib
+import re
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from typing import Any, cast
@@ -45,6 +45,18 @@ _MEDIA_TYPES = {
     ".ttf": "font/ttf",
 }
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+_LOOPBACK_ORIGIN_RE = re.compile(r"^https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$", re.IGNORECASE)
+
+
+def _loopback_cors_headers(request: Request) -> dict[str, str]:
+    origin = (request.headers.get("origin") or "").strip().rstrip("/")
+    if origin and _LOOPBACK_ORIGIN_RE.match(origin):
+        return {
+            "Access-Control-Allow-Origin": origin,
+            "Access-Control-Allow-Methods": "GET, OPTIONS",
+            "Vary": "Origin",
+        }
+    return {}
 
 
 @dataclass
@@ -70,26 +82,15 @@ def build_runtime(settings: IntegrationSettings) -> Runtime:
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     kb = CoreKbService(settings.data_dir, workbench_port=settings.port)  # creates kb_store.db + lance_store
     ro_kb = ReadOnlyCoreKb(settings.kb_db_path, settings.lance_dir, workbench_port=settings.port)
-    audit = TrackBAuditEngine(settings.sandbox_db_path, kb=ro_kb, default_ttl_seconds=settings.sandbox_ttl_seconds)
-    mcp = NegotiatingMcpServer(kb=ro_kb, audit=audit)
-    return Runtime(kb=kb, ro_kb=ro_kb, audit=audit, mcp=mcp, gateway=WorkbenchGateway(kb, audit))
+    audit = TrackBAuditEngine()
+    mcp = NegotiatingMcpServer(kb=ro_kb, citation_guard=audit)
+    return Runtime(kb=kb, ro_kb=ro_kb, audit=audit, mcp=mcp, gateway=WorkbenchGateway(kb))
 
 
 def close_runtime(rt: Runtime) -> None:
     rt.audit.close()
     rt.ro_kb.close()
     rt.kb.close()
-
-
-async def _sandbox_sweeper(audit: TrackBAuditEngine, every_s: int) -> None:
-    while True:
-        await asyncio.sleep(every_s)
-        try:
-            removed = await audit.purge_expired_or_all(force_all=False)
-            if removed:
-                log.info("ephemeral sandbox TTL sweep removed %s staged docs", removed)
-        except Exception:
-            log.exception("ephemeral sandbox TTL sweep failed")
 
 
 def _workbench_file(dist: pathlib.Path, rel: str) -> pathlib.Path | None:
@@ -107,14 +108,10 @@ def create_app(settings: IntegrationSettings | None = None) -> FastAPI:
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         rt = build_runtime(cfg)
         app.state.compliancerag = rt
-        sweeper = asyncio.create_task(_sandbox_sweeper(rt.audit, max(5, cfg.sandbox_sweep_seconds)))
         log.info("ComplianceRAG integration server ready: data_dir=%s", cfg.data_dir)
         try:
             yield
         finally:
-            sweeper.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await sweeper
             close_runtime(rt)
 
     app = FastAPI(
@@ -139,15 +136,21 @@ def create_app(settings: IntegrationSettings | None = None) -> FastAPI:
     app.include_router(build_workbench_router(cast(WorkbenchApiProtocol, _LazyGateway(app))))
     app.include_router(build_mcp_router(lambda: app.state.compliancerag.mcp))
 
+    @app.options("/healthz", include_in_schema=False)
+    async def healthz_options(request: Request) -> Response:
+        return Response(status_code=204, headers=_loopback_cors_headers(request))
+
     @app.get("/healthz", include_in_schema=False)
-    async def healthz() -> dict[str, Any]:
-        return {
-            "status": "ok",
-            "kb_db": str(cfg.kb_db_path),
-            "sandbox_db": str(cfg.sandbox_db_path),
-            "workbench_built": (cfg.workbench_dist / "index.html").is_file(),
-            "mcp_endpoint": "/mcp",
-        }
+    async def healthz(request: Request) -> JSONResponse:
+        return JSONResponse(
+            {
+                "status": "ok",
+                "kb_db": str(cfg.kb_db_path),
+                "workbench_built": (cfg.workbench_dist / "index.html").is_file(),
+                "mcp_endpoint": "/mcp",
+            },
+            headers=_loopback_cors_headers(request),
+        )
 
     @app.get("/", include_in_schema=False)
     async def root() -> RedirectResponse:

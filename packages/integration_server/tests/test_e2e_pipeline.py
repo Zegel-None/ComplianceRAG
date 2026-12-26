@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""End-to-end A+B+C smoke: real CoreKbService + Track B MCP/sandbox behind one FastAPI app.
+"""End-to-end A+B+C smoke: real CoreKbService + Track B read-only MCP behind one FastAPI app.
 
 Every BM path goes through the public surfaces only: `/api/v1/*` (workbench) and `/mcp` (agents).
 Synthetic fixtures only — retrieval/parsing quality tuning is out of scope (pipeline connectivity smoke).
@@ -16,7 +16,6 @@ import time
 import zipfile
 from urllib.parse import parse_qs, urlparse
 
-import docx
 from _support import ComplianceRagClient, build_bm01_corpus, kb_fingerprint
 from fastapi.testclient import TestClient
 
@@ -209,45 +208,17 @@ def test_corp_rule_requires_enterprise_and_errors_map_to_http(compliancerag: Com
     compliancerag.api("PUT", "/notes", expect=400, json={"note_content": "x", "scope_type": "ENTERPRISE_PRIVATE"})
 
 
-def test_bm05_bm06_audit_sandbox_via_mcp_with_kb_untouched(compliancerag: ComplianceRagClient, tmp_path: pathlib.Path, settings: IntegrationSettings) -> None:
+def test_bm05_corp_rule_recall_citation_guard_and_kb_untouched(
+    compliancerag: ComplianceRagClient, tmp_path: pathlib.Path, settings: IntegrationSettings
+) -> None:
     ids = _seed_enterprise_a(compliancerag, tmp_path)
     kb_before = kb_fingerprint(settings.kb_db_path)
-
-    plan = tmp_path / "drafts" / "新动火施工方案初稿.docx"
-    plan.parent.mkdir(parents=True)
-    d = docx.Document()
-    d.add_heading("第一章 动火措施", level=1)
-    d.add_paragraph("1.1 清理半径 8m，本次不配连续气体检测仪。DRAFT-MARKER-7F3A")
-    d.add_paragraph("1.2 劳保按《A公司劳保制度》执行；详见附件《动火作业票》，执行标准 GB/T 99999。")
-    d.add_heading("第二章 消防监护", level=1)
-    d.add_paragraph("2.1 现场安排专职监护人持灭火器监护。")
-    d.save(str(plan))
-
-    staged = compliancerag.tool("stage_ephemeral_audit_doc", {"session_id": "bm05", "file_path": str(plan)})
-    ledger = staged["ledger"]
-    assert staged["coverage_reset"] is True and staged["slice_count"] >= 2
-    assert [c["doc_name"] for c in ledger["verified_corp_docs"]] == ["《A公司劳保制度》"]
-    assert ledger["verified_corp_docs"][0]["doc_id"] == ids["ppe"]
-    assert {m["doc_name"] for m in ledger["missing_doc_branches"]} == {"《动火作业票》", "GB/T 99999"}
-
-    slices = compliancerag.tool("get_ephemeral_audit_slices", {"ledger_id": staged["ledger_id"], "offset": 0, "limit": 50})
-    assert slices["total_slices"] == staged["slice_count"] and any("DRAFT-MARKER-7F3A" in s["slice_text"] for s in slices["slices"])
 
     # Corp rule (家规) recall for the reviewer; historical archive stays silent.
     corp = _search(compliancerag, "动火 清理半径 气体检测仪")
     roles = {h["doc_role"] for h in corp["domestic_hits"]}
     assert "CORP_ACTIVE_RULE" in roles and "HISTORICAL_ARCHIVE" not in roles
     hot_hit = next(h for h in corp["domestic_hits"] if h["doc_id"] == ids["hotwork"])
-
-    upd = compliancerag.tool("update_ephemeral_audit_ledger", {"ledger_id": staged["ledger_id"], "patch": {
-        "add_covered_elements": ["专职消防监护", {"element": "连续气体检测", "evidence_text": "本次不配连续气体检测仪"}],
-        "add_findings": [{"issue": "清理半径 8m 低于 A 公司家规 15m", "anchor_uri": hot_hit["anchor_uri"]}],
-        "export_docx_path": str(tmp_path / "out" / "审稿批注.docx"),
-    }})
-    prem = upd["ledger"]["confirmed_premises"]
-    assert prem["covered_elements"] == ["专职消防监护"]  # negative mention can NOT clear the requirement
-    assert any(f.get("reason") == "NEGATIVE_COMMITMENT_CANNOT_CLEAR_REQUIREMENT" for f in upd["ledger"]["findings"])
-    assert (tmp_path / "out" / "审稿批注.docx").is_file()
 
     ok = compliancerag.tool("verify_output_citations", {
         "draft_output_markdown": f"1. 清理半径不足违反家规[[1]]({hot_hit['reader_deeplink_url']})。\n2. 待补传缺件：附件《动火作业票》及 GB/T 99999 本地库未上传。",
@@ -260,27 +231,11 @@ def test_bm05_bm06_audit_sandbox_via_mcp_with_kb_untouched(compliancerag: Compli
     })
     assert fake["passed"] is False and fake["unknown_basis_citations"]
 
-    # BM-06: supplement continues the same ledger; v2 full revision resets coverage; self-rule revision -> diff baseline.
-    supp = _write(tmp_path / "drafts" / "动火作业票.txt", "特级动火作业票编号 HW-2026-01\n")
-    s_res = compliancerag.tool("stage_ephemeral_audit_doc", {"session_id": "bm05", "file_path": str(supp), "submission_kind": "SUPPLEMENT_ATTACHMENT"})
-    assert s_res["ledger_id"] == staged["ledger_id"] and s_res["coverage_reset"] is False
-    assert "《动火作业票》" in s_res["resolved_missing_branches"]
-    v2 = _write(tmp_path / "drafts" / "方案v2.txt", "# 第一章 动火措施\n1.1 清理半径提升至 15m，已删去消防监护章节。\n")
-    v2_res = compliancerag.tool("stage_ephemeral_audit_doc", {"session_id": "bm05", "file_path": str(v2), "submission_kind": "NEW_OR_FULL_REVISION"})
-    assert v2_res["ledger_id"] != staged["ledger_id"] and v2_res["ledger"]["confirmed_premises"]["covered_elements"] == []
-    rev = _write(tmp_path / "drafts" / "A公司动火安全管理规定_2027修订草案.txt", "# 总则\n《A公司动火安全管理规定》2027换版草案。\n")
-    rev_res = compliancerag.tool("stage_ephemeral_audit_doc", {"session_id": "bm06-self", "file_path": str(rev),
-                                                      "review_mode": "SELF_RULE_REVISION", "target_corp_doc_id": ids["hotwork"]})
-    assert any(b["doc_id"] == ids["hotwork"] for b in rev_res["ledger"]["confirmed_premises"]["baseline_diff_docs"])
-
-    # Dual-DB physical isolation: kb_store byte-for-byte row counts unchanged, drafts only in ephemeral_sandbox.db.
+    # MCP read-only path leaves kb_store.db untouched.
     assert kb_fingerprint(settings.kb_db_path) == kb_before
     kb_conn = sqlite3.connect(f"{settings.kb_db_path.resolve().as_uri()}?mode=ro", uri=True)
-    assert kb_conn.execute("SELECT COUNT(*) FROM clauses WHERE body_text LIKE '%DRAFT-MARKER-7F3A%'").fetchone()[0] == 0
+    assert kb_conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0] >= 3
     kb_conn.close()
-    sb = sqlite3.connect(settings.sandbox_db_path)
-    assert sb.execute("SELECT COUNT(*) FROM ephemeral_slices WHERE slice_text LIKE '%DRAFT-MARKER-7F3A%'").fetchone()[0] >= 1
-    sb.close()
 
 
 # --------------------------------------------------------------------------------------------- BM-07
@@ -303,8 +258,8 @@ def test_bm07_bookmark_notes_survive_deletion_with_tombstone(compliancerag: Comp
 
 
 # --------------------------------------------------------------------------------------------- BM-08
-def test_bm08_enterprise_isolation_partitioned_backup_and_sandbox_purge(
-    compliancerag: ComplianceRagClient, tmp_path: pathlib.Path, settings: IntegrationSettings
+def test_bm08_enterprise_isolation_and_partitioned_backup(
+    compliancerag: ComplianceRagClient, tmp_path: pathlib.Path
 ) -> None:
     ids = _seed_enterprise_a(compliancerag, tmp_path)
     gb = next(h for h in _search(compliancerag, "动火 气体分析 连续检测")["domestic_hits"] if h["doc_role"] == "EXTERNAL_NORM")
@@ -337,18 +292,6 @@ def test_bm08_enterprise_isolation_partitioned_backup_and_sandbox_purge(
     with zipfile.ZipFile(io.BytesIO(full.content)) as zf:
         full_blob = b"\n".join(zf.read(n) for n in zf.namelist()).decode("utf-8")
     assert "A厂绝密备注" in full_blob
-
-    # Sandbox purge from the workbench physically erases staged drafts (MCP ledger gone).
-    draft = _write(tmp_path / "drafts" / "临时草稿.txt", "# 第一章\n1.1 SANDBOX-ERASE-MARKER-91 临时审稿内容。\n")
-    staged = compliancerag.tool("stage_ephemeral_audit_doc", {"session_id": "bm08", "file_path": str(draft)})
-    purge = compliancerag.api("POST", "/sandbox/purge")
-    assert purge["purged"] is True and purge["purged_docs"] >= 1
-    assert "not found" in compliancerag.tool("get_ephemeral_audit_slices", {"ledger_id": staged["ledger_id"]}, expect_error=True)
-    sb = sqlite3.connect(settings.sandbox_db_path)
-    assert sb.execute("SELECT COUNT(*) FROM ephemeral_slices").fetchone()[0] == 0
-    sb.close()
-    raw = b"".join(p.read_bytes() for p in settings.data_dir.glob("ephemeral_sandbox.db*"))
-    assert b"SANDBOX-ERASE-MARKER-91" not in raw
 
 
 # ------------------------------------------------------------------------------------- MCP stdio entry

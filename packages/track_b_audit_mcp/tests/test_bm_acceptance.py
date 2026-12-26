@@ -1,25 +1,19 @@
 # SPDX-License-Identifier: MIT
-"""Doc 07 Black-Box Benchmark Acceptance Tests (BM-02..BM-06, BM-08) on Track B 6-Tool MCP."""
+"""Doc 07 Black-Box Benchmark Acceptance Tests (BM-02..BM-05, BM-08) on Track B 3-Tool Read-Only MCP."""
 
 from __future__ import annotations
 
-import pathlib
-
-import docx
 import pytest
 
 from contracts.py.enums import (
-    AuditReviewMode,
     AuthorityTier,
     DocRole,
-    SubmissionKind,
     TrackScope,
     ValidityStatus,
 )
 from contracts.py.models import (
     CitationVerifyRequest,
     DocumentMetaRecord,
-    EphemeralStageRequest,
     EvidenceClauseHit,
     SearchKbRequest,
 )
@@ -165,10 +159,10 @@ def _seed_benchmark_kb() -> InMemoryCoreKb:
 
 
 @pytest.mark.asyncio
-async def test_bm02_bm03_bm04_validity_bilingual_region_cascade_and_desensitization(tmp_path: pathlib.Path) -> None:
+async def test_bm02_bm03_bm04_validity_bilingual_region_cascade_and_desensitization() -> None:
     kb = _seed_benchmark_kb()
-    engine = TrackBAuditEngine(tmp_path / "ephemeral_sandbox.db", kb=kb)
-    mcp = ComplianceMcpServer(kb=kb, audit=engine)
+    engine = TrackBAuditEngine()
+    mcp = ComplianceMcpServer(kb=kb, citation_guard=engine)
 
     # BM-02: Default ACTIVE only vs include_superseded=True
     active_only = await mcp.call_tool("search_compliance_kb", SearchKbRequest(query="动火 检测").model_dump())
@@ -211,33 +205,16 @@ async def test_bm02_bm03_bm04_validity_bilingual_region_cascade_and_desensitizat
 
 
 @pytest.mark.asyncio
-async def test_bm05_bm06_bm08_audit_isolation_state_machine_and_ttl(tmp_path: pathlib.Path) -> None:
-    now_ts = [1_750_000_000]
+async def test_bm05_bm08_corp_rules_historical_silence_missing_doc_and_tenant_isolation() -> None:
     kb = _seed_benchmark_kb()
-    db_path = tmp_path / "ephemeral_sandbox.db"
-    engine = TrackBAuditEngine(db_path, kb=kb, default_ttl_seconds=1800, clock=lambda: now_ts[0])
-    mcp = ComplianceMcpServer(kb=kb, audit=engine)
+    engine = TrackBAuditEngine()
+    mcp = ComplianceMcpServer(kb=kb, citation_guard=engine)
 
-    # BM-05: Contractor draft plan review
-    plan_path = tmp_path / "new_hotwork_plan_v1.docx"
-    doc = docx.Document()
-    doc.add_heading("第一章 动火措施", level=1)
-    doc.add_paragraph("1.1 清理半径 8m，本次不配连续气体检测仪。")
-    doc.add_paragraph("1.2 劳保按《A公司劳保制度》执行；详见附件《动火作业票》，执行标准 GB/T 99999。")
-    doc.add_heading("第二章 消防监护", level=1)
-    doc.add_paragraph("2.1 现场安排专职监护人持灭火器监护。")
-    doc.save(str(plan_path))
-
-    staged = await mcp.call_tool(
-        "stage_ephemeral_audit_doc",
-        EphemeralStageRequest(session_id="bm05-sess", file_path=str(plan_path)).model_dump(),
-    )
-    ldg_id = staged["ledger_id"]
-    # Historical archive silenced; CORP_ACTIVE_RULE PPE verified; unuploaded attachment & GB/T 99999 missing
+    # BM-05: Historical archive silenced by default; CORP_ACTIVE_RULE recalled for active enterprise
     kb_check = await mcp.call_tool("search_compliance_kb", SearchKbRequest(query="动火").model_dump())
     assert all(h.doc_role != DocRole.HISTORICAL_ARCHIVE for h in kb_check.domestic_hits)
-    assert [c["doc_name"] for c in staged["ledger"]["verified_corp_docs"]] == ["《A公司劳保制度》"]
-    assert {m["doc_name"] for m in staged["ledger"]["missing_doc_branches"]} == {"《动火作业票》", "GB/T 99999"}
+    recalled_corp_ids = {h.doc_id for h in kb_check.domestic_hits if h.doc_role == DocRole.CORP_ACTIVE_RULE}
+    assert {"doc_a_hotwork", "doc_a_ppe"}.issubset(recalled_corp_ids)
 
     # Verify citation post-check allows missing-doc report without hallucination rejection
     corp_uri = 'omega://L4/CORP_A_HOTWORK@v1#4.1?loc=pdf_bbox:{"page":4}'
@@ -254,45 +231,6 @@ async def test_bm05_bm06_bm08_audit_isolation_state_machine_and_ttl(tmp_path: pa
     )
     assert v_res.passed is True and set(v_res.allowed_missing_doc_mentions) == {"《动火作业票》", "GB/T 99999"}
 
-    # BM-06: Supplement attachment vs v2 full revision reset + SELF_RULE_REVISION
-    await mcp.call_tool(
-        "update_ephemeral_audit_ledger",
-        {"ledger_id": ldg_id, "patch": {"add_covered_elements": ["专职消防监护"], "add_findings": [{"issue": "半径不足15m"}]}},
-    )
-    supp_file = tmp_path / "动火作业票.txt"
-    supp_file.write_text("特级动火作业票编号 HW-2026-01\n", encoding="utf-8")
-    supp_res = await mcp.call_tool(
-        "stage_ephemeral_audit_doc",
-        EphemeralStageRequest(
-            session_id="bm05-sess", file_path=str(supp_file), submission_kind=SubmissionKind.SUPPLEMENT_ATTACHMENT
-        ).model_dump(),
-    )
-    assert supp_res["ledger_id"] == ldg_id and supp_res["coverage_reset"] is False
-    assert supp_res["ledger"]["confirmed_premises"]["covered_elements"] == ["专职消防监护"]
-
-    v2_file = tmp_path / "new_hotwork_plan_v2.txt"
-    v2_file.write_text("# 第一章 动火措施\n1.1 清理半径提升至 15m，已删去消防监护章节。\n", encoding="utf-8")
-    v2_res = await mcp.call_tool(
-        "stage_ephemeral_audit_doc",
-        EphemeralStageRequest(
-            session_id="bm05-sess", file_path=str(v2_file), submission_kind=SubmissionKind.NEW_OR_FULL_REVISION
-        ).model_dump(),
-    )
-    assert v2_res["ledger_id"] != ldg_id and v2_res["ledger"]["confirmed_premises"]["covered_elements"] == []
-
-    self_rev = tmp_path / "corp_hotwork_2027_rev.txt"
-    self_rev.write_text("# 总则\n《A公司动火管理规定》2027换版草案。\n", encoding="utf-8")
-    self_res = await mcp.call_tool(
-        "stage_ephemeral_audit_doc",
-        EphemeralStageRequest(
-            session_id="bm06-self",
-            file_path=str(self_rev),
-            review_mode=AuditReviewMode.SELF_RULE_REVISION,
-            target_corp_doc_id="doc_a_hotwork",
-        ).model_dump(),
-    )
-    assert any(b["doc_id"] == "doc_a_hotwork" for b in self_res["ledger"]["confirmed_premises"]["baseline_diff_docs"])
-
     # BM-08: Switch to Enterprise B -> 100% isolates Enterprise A rules & private notes, keeps personal general notes
     kb.activate_enterprise("ent-b")
     ctx_b = await mcp.call_tool("get_active_enterprise_context")
@@ -301,11 +239,4 @@ async def test_bm05_bm06_bm08_audit_isolation_state_machine_and_ttl(tmp_path: pa
     assert "n-gen-1" in note_ids_b and "n-priv-a" not in note_ids_b
     search_b = await mcp.call_tool("search_compliance_kb", SearchKbRequest(query="动火").model_dump())
     assert all(h.doc_id not in ("doc_a_hotwork", "doc_a_ppe") for h in search_b.domestic_hits)
-
-    # BM-08: TTL expiry immediately hides expired ledgers on read, and sweeper purge physically erases them
-    now_ts[0] += 1801
-    with pytest.raises(KeyError):
-        await engine.get_audit_slices(v2_res["ledger_id"])
-    assert await engine.purge_expired_or_all(force_all=False) >= 1
-    assert await engine.purge_expired_or_all(force_all=True) == 0
     engine.close()

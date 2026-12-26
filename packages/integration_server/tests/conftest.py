@@ -18,8 +18,6 @@ def settings(tmp_path: pathlib.Path) -> IntegrationSettings:
     return IntegrationSettings(
         data_dir=tmp_path / "data",
         workbench_dist=make_fake_workbench_dist(tmp_path / "web" / "dist"),
-        sandbox_ttl_seconds=3600,
-        sandbox_sweep_seconds=3600,
     )
 
 

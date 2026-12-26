@@ -11,7 +11,6 @@ from .models import (
     CanonicalClauseCard,
     CitationVerifyRequest,
     CitationVerifyResult,
-    EphemeralStageRequest,
     IngestJobStatus,
     OcrAnomalyItem,
     SearchKbRequest,
@@ -57,11 +56,7 @@ class CoreKbProtocol(Protocol):
     async def export_backup(self, scope: BackupExportScope, enterprise_id: str | None) -> tuple[str, bytes]: ...
 
 
-class EphemeralAuditProtocol(Protocol):
-    """Track B contract: TTL-isolated ephemeral draft sandbox, audit handoff ledger, citation post-check."""
+class CitationGuardProtocol(Protocol):
+    """Track B contract: stateless citation post-check and sensitive online-query guard."""
 
-    async def stage_ephemeral_doc(self, req: EphemeralStageRequest) -> dict[str, Any]: ...
-    async def get_audit_slices(self, ledger_id: str, offset: int, limit: int) -> dict[str, Any]: ...
-    async def update_audit_ledger(self, ledger_id: str, patch: dict[str, Any]) -> dict[str, Any]: ...
     async def verify_citations(self, req: CitationVerifyRequest) -> CitationVerifyResult: ...
-    async def purge_expired_or_all(self, force_all: bool = False) -> int: ...

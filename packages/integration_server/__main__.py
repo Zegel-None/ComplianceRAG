@@ -61,9 +61,9 @@ def _cmd_mcp_stdio(cfg: IntegrationSettings) -> int:
             file=sys.stderr,
         )
         return 2
-    audit = TrackBAuditEngine(cfg.sandbox_db_path, kb=ro_kb, default_ttl_seconds=cfg.sandbox_ttl_seconds)
+    audit = TrackBAuditEngine()
     try:
-        server = NegotiatingMcpServer(kb=ro_kb, audit=audit)
+        server = NegotiatingMcpServer(kb=ro_kb, citation_guard=audit)
         return asyncio.run(serve_mcp_streams(server, sys.stdin.buffer, sys.stdout.buffer))
     finally:
         audit.close()
@@ -75,8 +75,8 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd")
     for name, help_text in (
         ("serve", "run HTTP server: /api/v1 + /workbench + /mcp (default)"),
-        ("mcp-stdio", "run the 6-tool MCP server over stdio (read-only KB)"),
-        ("init", "create empty kb_store.db / lance_store / ephemeral_sandbox.db"),
+        ("mcp-stdio", "run the 3-tool read-only MCP server over stdio (read-only KB)"),
+        ("init", "create empty kb_store.db / lance_store"),
     ):
         sp = sub.add_parser(name, help=help_text)
         sp.add_argument("--data-dir")

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""WorkbenchApiProtocol v2.2 gateway: Track A CoreKbService + Track B sandbox status/purge, with HTTP error mapping."""
+"""WorkbenchApiProtocol v2.2 gateway: Track A CoreKbService with HTTP error mapping."""
 
 from __future__ import annotations
 
@@ -28,16 +28,13 @@ from contracts.api.routes_stub import (
     HotfixRequest,
     HotfixResponse,
     NoteRecord,
-    PurgeSandboxResponse,
     ReaderLookupResponse,
     ReconstructPreviewResponse,
     ResolveAlertResponse,
-    SandboxStatusResponse,
 )
 from contracts.py.enums import BackupExportScope
 from contracts.py.models import BatchIngestRequest, IngestJobStatus, OcrAnomalyItem
 from packages.track_a_core_kb import CoreKbService
-from packages.track_b_audit_mcp import TrackBAuditEngine
 
 _DOC_ITEM_FIELDS = tuple(DocumentListItem.model_fields.keys())
 _ENTERPRISE_FIELDS = tuple(EnterpriseRecord.model_fields.keys())
@@ -112,9 +109,8 @@ def _open_native_picker_sync(mode: Literal["files", "folder"]) -> HostPickPathsR
 class WorkbenchGateway:
     """Implements `contracts.api.routes_stub.WorkbenchApiProtocol` v2.2 for the /api/v1 router."""
 
-    def __init__(self, kb: CoreKbService, audit: TrackBAuditEngine) -> None:
+    def __init__(self, kb: CoreKbService) -> None:
         self._kb = kb
-        self._audit = audit
 
     @_http_errors
     async def start_batch_ingest(self, req: BatchIngestRequest) -> IngestJobStatus:
@@ -238,13 +234,3 @@ class WorkbenchGateway:
             override_ops=int(counts.get("override_ops", 0)),
             replayed_clauses=int(counts.get("replayed_clauses", 0)),
         )
-
-    @_http_errors
-    async def get_sandbox_status(self) -> SandboxStatusResponse:
-        st = await self._audit.get_sandbox_status()
-        return SandboxStatusResponse.model_validate(st)
-
-    @_http_errors
-    async def purge_sandbox(self) -> PurgeSandboxResponse:
-        removed = await self._audit.purge_expired_or_all(force_all=True)
-        return PurgeSandboxResponse(purged=True, purged_docs=removed)

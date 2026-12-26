@@ -18,7 +18,6 @@ from contracts.py.models import (
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SCHEMA_KB = (ROOT / "contracts" / "sql" / "schema_kb.sql").read_text(encoding="utf-8")
-SCHEMA_EPHEMERAL = (ROOT / "contracts" / "sql" / "schema_ephemeral.sql").read_text(encoding="utf-8")
 
 
 def test_kb_schema_privacy_and_dual_layer_constraints() -> None:
@@ -75,18 +74,11 @@ def test_kb_schema_privacy_and_dual_layer_constraints() -> None:
     conn.close()
 
 
-def test_ephemeral_schema_and_mcp_readonly_invariant() -> None:
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(SCHEMA_EPHEMERAL)
-    conn.close()
-
+def test_mcp_three_tool_readonly_invariant() -> None:
     tool_methods = [m for m in dir(UniversalComplianceMcpTools) if not m.startswith("_")]
     assert set(tool_methods) == {
         "get_active_enterprise_context",
         "search_compliance_kb",
-        "stage_ephemeral_audit_doc",
-        "get_ephemeral_audit_slices",
-        "update_ephemeral_audit_ledger",
         "verify_output_citations",
     }
     # Zero permanent KB ingestion/delete/hotfix methods exposed on MCP surface
@@ -229,7 +221,7 @@ def test_fastapi_mock_server_and_openapi_contract() -> None:
     r_removed = c.get("/api/v1/reader/clause", params={"clause_id": cid})
     assert r_removed.status_code == 200 and r_removed.json()["status"] == "SOURCE_REMOVED_BY_USER"
 
-    # Backup export + restore (raw zip & multipart) + sandbox status/purge + host pick-paths + v2.2 new routes
+    # Backup export + restore (raw zip & multipart) + host pick-paths + v2.2 routes
     r_zip = c.post("/api/v1/backup/export?scope=PERSONAL_GENERAL_ONLY")
     assert r_zip.status_code == 200 and r_zip.headers["content-type"] == "application/zip"
     r_res = c.post("/api/v1/backup/restore", content=r_zip.content, headers={"content-type": "application/zip"})
@@ -246,5 +238,9 @@ def test_fastapi_mock_server_and_openapi_contract() -> None:
     assert c.patch("/api/v1/docs/doc_corp_hotwork", json={"is_enabled": False}).json()["is_enabled"] is False
     assert c.patch(f"/api/v1/clauses/{cid}/mute", json={"is_muted": True}).json()["is_muted"] is True
     assert c.post("/api/v1/host/pick-paths", json={"mode": "folder"}).json()["supported"] is False
-    assert c.get("/api/v1/sandbox/status").json()["ttl_seconds"] == 86400
-    assert c.post("/api/v1/sandbox/purge").status_code == 200
+    openapi_ops = [
+        f"{method.upper()} {path}"
+        for path, methods in test_app.openapi()["paths"].items()
+        for method in methods
+    ]
+    assert len(openapi_ops) == 22

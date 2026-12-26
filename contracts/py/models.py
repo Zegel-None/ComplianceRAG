@@ -8,12 +8,10 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from .enums import (
-    AuditReviewMode,
     AuthorityTier,
     DocRole,
     GenreAdapterId,
     OcrQualityFlag,
-    SubmissionKind,
     TrackScope,
     ValidityStatus,
 )
@@ -210,15 +208,6 @@ class SearchKbResponse(BaseModel):
     extra_meta: dict[str, Any] = Field(default_factory=dict)
 
 
-class EphemeralStageRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    session_id: str
-    file_path: str
-    review_mode: AuditReviewMode = AuditReviewMode.SUBORDINATE_PLAN
-    submission_kind: SubmissionKind = SubmissionKind.NEW_OR_FULL_REVISION
-    target_corp_doc_id: str | None = None
-
-
 class CitationVerifyRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     draft_output_markdown: str
@@ -343,21 +332,6 @@ class NoteRecord(BaseModel):
     has_doc_change_alert: bool = False
     change_alert_hint: str = ""
     updated_at: int = 0
-
-
-class PurgeSandboxResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    purged: bool = True
-    purged_docs: int = 0
-
-
-class SandboxStatusResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    session_count: int
-    doc_count: int
-    slice_count: int
-    nearest_expire_ts: int | None = None
-    ttl_seconds: int
 
 
 class BackupRestoreResponse(BaseModel):

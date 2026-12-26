@@ -26,9 +26,6 @@ from .client import (
 EXPECTED_MCP_TOOLS = {
     "get_active_enterprise_context",
     "search_compliance_kb",
-    "stage_ephemeral_audit_doc",
-    "get_ephemeral_audit_slices",
-    "update_ephemeral_audit_ledger",
     "verify_output_citations",
 }
 
@@ -171,14 +168,14 @@ def _execute_module_d(root: pathlib.Path, t0: float) -> dict[str, Any]:
                     assert ra.status_code == 200 and len(ra.content) > 100, f"Static asset {asset_url} failed"
                     asset_checks[asset_url] = len(ra.content)
 
-                # 3. OpenAPI 24 routes 1:1 matching contracts/ts/openapi.json
+                # 3. OpenAPI 22 routes 1:1 matching contracts/ts/openapi.json
                 contract_spec = json.loads(
                     (REPO_ROOT / "contracts" / "ts" / "openapi.json").read_text(encoding="utf-8")
                 )
                 contract_ops = {(m.upper(), p) for p, ms in contract_spec["paths"].items() for m in ms}
                 live_spec = client.get("/api/openapi.json").json()
                 live_ops = {(m.upper(), p) for p, ms in live_spec["paths"].items() if p.startswith("/api/v1/") for m in ms}
-                assert len(contract_ops) == 24 and live_ops == contract_ops
+                assert len(contract_ops) == 22 and live_ops == contract_ops
 
                 # 4. Ingest 1 doc via HTTP so live MCP search & mcp-stdio have real data
                 ing = client.post(
@@ -210,7 +207,7 @@ def _execute_module_d(root: pathlib.Path, t0: float) -> dict[str, Any]:
                 assert "get_active_enterprise_context" in init_r["result"]["instructions"]
 
                 prompts_r = _rpc(2, "prompts/list")
-                assert {p["name"] for p in prompts_r["result"]["prompts"]} == {"compliance_qa", "audit_long_document"}
+                assert {p["name"] for p in prompts_r["result"]["prompts"]} == {"compliance_qa"}
 
                 pget_r = _rpc(3, "prompts/get", {"name": "compliance_qa", "arguments": {"question": "甲类厂房办公室"}})
                 assert "get_active_enterprise_context" in pget_r["result"]["messages"][0]["content"]["text"]
@@ -276,7 +273,7 @@ def _execute_module_d(root: pathlib.Path, t0: float) -> dict[str, Any]:
                 ]
                 assert [r["id"] for r in stdio_replies] == [1, 2, 3, 4]
                 assert {t["name"] for t in stdio_replies[1]["result"]["tools"]} == EXPECTED_MCP_TOOLS
-                assert {p["name"] for p in stdio_replies[2]["result"]["prompts"]} == {"compliance_qa", "audit_long_document"}
+                assert {p["name"] for p in stdio_replies[2]["result"]["prompts"]} == {"compliance_qa"}
                 stdio_hits = stdio_replies[3]["result"]["structuredContent"]["domestic_hits"]
                 assert len(stdio_hits) >= 1 and stdio_hits[0]["clause_path"] == "3.4.1"
         finally:
@@ -296,8 +293,8 @@ def _execute_module_d(root: pathlib.Path, t0: float) -> dict[str, Any]:
     gates = {
         "healthz_ok": health["status"] == "ok" and health["workbench_built"] is True,
         "spa_4_routes_and_static_assets_ok": len(asset_checks) >= 3,
-        "openapi_24_routes_exact_match": True,
-        "mcp_http_6tools_2prompts_ok": True,
+        "openapi_22_routes_exact_match": True,
+        "mcp_http_3tools_1prompt_ok": True,
         "mcp_stdio_channel_ok": True,
         "zero_residual_subprocesses": len(residual_pids) == 0,
         "post_exit_gpu_vram_zero_mb": post_vram_mb == 0.0,
@@ -307,7 +304,7 @@ def _execute_module_d(root: pathlib.Path, t0: float) -> dict[str, Any]:
         "elapsed_s": round(time.perf_counter() - t0, 2),
         "port": port,
         "static_assets_verified": asset_checks,
-        "openapi_routes_count": 24,
+        "openapi_routes_count": 22,
         "residual_pids": residual_pids,
         "post_exit_gpu_vram_mb": post_vram_mb,
         "gates": gates,

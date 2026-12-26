@@ -6,7 +6,6 @@
 - BatchIngestRequest.replace_doc_id single-file guard (400), old ACTIVE -> SUPERSEDED, bookmark yellow lamp + ack_change_alert clear
 - GET /api/v1/ocr-review/{alert_id}/reconstruct strongly typed overlays + crop_image_url & GET .../crop.png
 - GET /api/v1/reader/artifacts/{artifact_id} streaming PDF figure PNG & HTML preview + 404 + traversal guard
-- GET /api/v1/sandbox/status live session/doc/slice counters & nearest_expire_ts
 - POST /api/v1/backup/restore supporting both raw application/zip and multipart/form-data file upload
 - POST /api/v1/host/pick-paths safe headless/test fallback
 """
@@ -286,7 +285,7 @@ def test_replace_doc_id_supersedes_old_clauses_and_ack_change_alert_clears_lamp(
     assert cleared["change_alert_hint"] == ""
 
 
-def test_ocr_crop_png_reader_artifacts_sandbox_status_backup_restore_and_host_picker(
+def test_ocr_crop_png_reader_artifacts_backup_restore_and_host_picker(
     compliancerag: ComplianceRagClient,
     tmp_path: pathlib.Path,
     settings: IntegrationSettings,
@@ -345,24 +344,7 @@ def test_ocr_crop_png_reader_artifacts_sandbox_status_backup_restore_and_host_pi
     assert compliancerag.http.get("/api/v1/reader/artifacts/art_evil_traversal").status_code == 404
     assert compliancerag.http.get("/api/v1/reader/artifacts/does_not_exist").status_code == 404
 
-    # 3) Sandbox status before & after MCP draft staging and purge
-    st_empty = compliancerag.api("GET", "/sandbox/status")
-    assert st_empty["session_count"] == 0 and st_empty["doc_count"] == 0 and st_empty["nearest_expire_ts"] is None
-
-    draft_p = tmp_path / "draft_status.txt"
-    draft_p.write_text("# 第一章 方案\n1.1 动火监护措施。\n# 第二章 应急\n2.1 灭火器配置。\n", encoding="utf-8")
-    compliancerag.tool("stage_ephemeral_audit_doc", {"session_id": "sess-status-1", "file_path": str(draft_p)})
-    st_live = compliancerag.api("GET", "/sandbox/status")
-    assert st_live["session_count"] == 1
-    assert st_live["doc_count"] == 1
-    assert st_live["slice_count"] >= 2
-    assert isinstance(st_live["nearest_expire_ts"], int)
-    assert st_live["ttl_seconds"] == settings.sandbox_ttl_seconds
-
-    compliancerag.api("POST", "/sandbox/purge")
-    assert compliancerag.api("GET", "/sandbox/status")["doc_count"] == 0
-
-    # 4) Backup export -> restore via BOTH raw application/zip AND multipart/form-data file upload
+    # 3) Backup export -> restore via BOTH raw application/zip AND multipart/form-data file upload
     compliancerag.api("PUT", "/notes", json={"note_id": "n_bak_1", "scope_type": "PERSONAL_GENERAL", "note_content": "跨机备份还原验证笔记"})
     exported = compliancerag.http.post("/api/v1/backup/export?scope=PERSONAL_GENERAL_ONLY")
     assert exported.status_code == 200
@@ -395,6 +377,6 @@ def test_ocr_crop_png_reader_artifacts_sandbox_status_backup_restore_and_host_pi
     )
     assert bad_zip.status_code == 400
 
-    # 5) Host pick-paths safe fallback in headless/test environment
+    # 4) Host pick-paths safe fallback in headless/test environment
     pick_res = compliancerag.api("POST", "/host/pick-paths", json={"mode": "files"})
     assert pick_res["supported"] is False and pick_res["paths"] == [] and pick_res["reason"] != ""

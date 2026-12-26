@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: MIT
-"""Milestone B3 unit tests: CitationPostChecker guardrails & 6-Tool MCP JSON-RPC 2.0 stdio/stream protocol."""
+"""Milestone B3 unit tests: CitationPostChecker guardrails & 3-Tool Read-Only MCP JSON-RPC 2.0 stdio/stream protocol."""
 
 from __future__ import annotations
 
 import io
 import json
-import pathlib
 from typing import Any
 
 import pytest
@@ -17,7 +16,6 @@ from contracts.py.models import (
     EvidenceClauseHit,
 )
 from packages.track_b_audit_mcp.citation_check import CitationPostChecker
-from packages.track_b_audit_mcp.docx_comments import extract_docx_comments
 from packages.track_b_audit_mcp.engine import TrackBAuditEngine
 from packages.track_b_audit_mcp.mcp_server import ComplianceMcpServer, serve_mcp_streams
 from packages.track_b_audit_mcp.mock_kb import InMemoryCoreKb
@@ -116,7 +114,7 @@ def test_b3_citation_checker_blocks_sensitive_leaks_in_online_query() -> None:
 
 
 @pytest.mark.asyncio
-async def test_b3_mcp_server_6_tools_jsonl_and_lsp_framing(tmp_path: pathlib.Path) -> None:
+async def test_b3_mcp_server_3_tools_jsonl_and_lsp_framing() -> None:
     kb = InMemoryCoreKb()
     kb.add_enterprise("ent-a", "某半导体制造（苏州）有限公司", "320571", "半导体制造", is_active=True)
     kb.register_doc_and_clauses(
@@ -143,12 +141,8 @@ async def test_b3_mcp_server_6_tools_jsonl_and_lsp_framing(tmp_path: pathlib.Pat
             )
         ],
     )
-    engine = TrackBAuditEngine(tmp_path / "ephemeral_sandbox.db", kb=kb)
-    server = ComplianceMcpServer(kb=kb, audit=engine)
-
-    draft_txt = tmp_path / "contractor_draft.txt"
-    draft_txt.write_text("# 第一章 防火布置\n甲类厂房间距设为 35m，详见《施工平面附图》。\n", encoding="utf-8")
-    exported_docx = tmp_path / "synthesized_commented.docx"
+    engine = TrackBAuditEngine()
+    server = ComplianceMcpServer(kb=kb, citation_guard=engine)
 
     # Test Content-Length LSP framing + JSONL framing in stream session
     init_payload = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}).encode("utf-8")
@@ -169,20 +163,17 @@ async def test_b3_mcp_server_6_tools_jsonl_and_lsp_framing(tmp_path: pathlib.Pat
     assert "Content-Length:" in raw_out
     assert "verify_output_citations" in raw_out
 
-    # Verify exact 6-tool surface & read-only KB invariant
+    # Verify exact 3-tool surface & read-only KB invariant
     list_resp = await server.handle_rpc({"jsonrpc": "2.0", "id": 10, "method": "tools/list"})
     assert list_resp is not None
     tool_names = [t["name"] for t in list_resp["result"]["tools"]]
     assert tool_names == [
         "get_active_enterprise_context",
         "search_compliance_kb",
-        "stage_ephemeral_audit_doc",
-        "get_ephemeral_audit_slices",
-        "update_ephemeral_audit_ledger",
         "verify_output_citations",
     ]
 
-    # Exercise all 6 tools via tools/call
+    # Exercise all 3 tools via tools/call
     ctx_rpc = await _rpc(
         server,
         {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "get_active_enterprise_context"}},
@@ -199,60 +190,7 @@ async def test_b3_mcp_server_6_tools_jsonl_and_lsp_framing(tmp_path: pathlib.Pat
         },
     )
     assert len(kb_rpc["result"]["structuredContent"]["domestic_hits"]) == 1
-
-    st_rpc = await _rpc(
-        server,
-        {
-            "jsonrpc": "2.0",
-            "id": 13,
-            "method": "tools/call",
-            "params": {
-                "name": "stage_ephemeral_audit_doc",
-                "arguments": {"session_id": "s-mcp", "file_path": str(draft_txt)},
-            },
-        },
-    )
-    ldg_id = st_rpc["result"]["structuredContent"]["ledger_id"]
     assert len(kb.docs) == 1  # Zero write into permanent KB!
-
-    sl_rpc = await _rpc(
-        server,
-        {
-            "jsonrpc": "2.0",
-            "id": 14,
-            "method": "tools/call",
-            "params": {"name": "get_ephemeral_audit_slices", "arguments": {"ledger_id": ldg_id, "offset": 0, "limit": 5}},
-        },
-    )
-    first_slice_id = sl_rpc["result"]["structuredContent"]["slices"][1]["slice_id"]
-
-    up_rpc = await _rpc(
-        server,
-        {
-            "jsonrpc": "2.0",
-            "id": 15,
-            "method": "tools/call",
-            "params": {
-                "name": "update_ephemeral_audit_ledger",
-                "arguments": {
-                    "ledger_id": ldg_id,
-                    "patch": {
-                        "add_findings": [
-                            {
-                                "slice_id": first_slice_id,
-                                "verdict": "VIOLATION",
-                                "issue": "35m 小于强标 50m",
-                                "basis_anchor_uri": _ALLOWED_URI,
-                            }
-                        ],
-                        "export_docx_path": str(exported_docx),
-                    },
-                },
-            },
-        },
-    )
-    assert up_rpc["result"]["structuredContent"]["exported_docx"]["comment_count"] == 1
-    assert len(extract_docx_comments(exported_docx)) == 1
 
     vf_rpc = await _rpc(
         server,

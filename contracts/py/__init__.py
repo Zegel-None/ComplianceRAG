@@ -2,13 +2,11 @@
 """ComplianceRAG Python contract types aligned with omega-ir v1.2 & RAG-Retrieval."""
 
 from .enums import (
-    AuditReviewMode,
     AuthorityTier,
     BackupExportScope,
     DocRole,
     GenreAdapterId,
     OcrQualityFlag,
-    SubmissionKind,
     TrackScope,
     ValidityStatus,
 )
@@ -18,7 +16,6 @@ from .models import (
     CitationVerifyRequest,
     CitationVerifyResult,
     DocumentMetaRecord,
-    EphemeralStageRequest,
     EvidenceClauseHit,
     IngestJobStatus,
     OcrAnomalyItem,
@@ -27,24 +24,22 @@ from .models import (
     SearchProbeChunk,
 )
 from .protocols import (
+    CitationGuardProtocol,
     CoreKbProtocol,
-    EphemeralAuditProtocol,
     MechanicalGenreAdapterProtocol,
 )
 
 __all__ = [
-    "AuditReviewMode",
     "AuthorityTier",
     "BackupExportScope",
     "BatchIngestRequest",
     "CanonicalClauseCard",
+    "CitationGuardProtocol",
     "CitationVerifyRequest",
     "CitationVerifyResult",
     "CoreKbProtocol",
     "DocRole",
     "DocumentMetaRecord",
-    "EphemeralAuditProtocol",
-    "EphemeralStageRequest",
     "EvidenceClauseHit",
     "GenreAdapterId",
     "IngestJobStatus",
@@ -54,7 +49,6 @@ __all__ = [
     "SearchKbRequest",
     "SearchKbResponse",
     "SearchProbeChunk",
-    "SubmissionKind",
     "TrackScope",
     "ValidityStatus",
 ]

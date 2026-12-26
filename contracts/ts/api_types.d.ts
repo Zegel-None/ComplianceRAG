@@ -1,4 +1,4 @@
-// Auto-generated from contracts/ts/openapi.json (ComplianceRAG Workbench API v0.1.1)
+// Auto-generated from contracts/ts/openapi.json (ComplianceRAG Workbench API v0.1.1 — 22 routes)
 // Do NOT hand-edit; keep synchronized with `python -m contracts.api.routes_stub --export-openapi contracts/ts/openapi.json`
 
 export type AuthorityTier = "STATUTE_MANDATORY" | "CORP_BINDING" | "TECH_RECOMMENDED" | "PRACTICE_REFERENCE";
@@ -217,11 +217,6 @@ export interface OverlayBox {
   [key: string]: unknown;
 }
 
-export interface PurgeSandboxResponse {
-  purged?: boolean;
-  purged_docs?: number;
-}
-
 export interface ReaderLookupResponse {
   status: "OK" | "SOURCE_REMOVED_BY_USER";
   friendly_message?: string;
@@ -240,14 +235,6 @@ export interface ReconstructPreviewResponse {
 export interface ResolveAlertResponse {
   alert_id: string;
   review_status: "FIXED" | "IGNORED";
-}
-
-export interface SandboxStatusResponse {
-  session_count: number;
-  doc_count: number;
-  slice_count: number;
-  nearest_expire_ts?: number | null;
-  ttl_seconds: number;
 }
 
 export interface ValidationError {
@@ -350,11 +337,5 @@ export interface ComplianceRagApiEndpoints {
   "GET /api/v1/reader/raw-pdf/{doc_id}": {
     pathParams: { doc_id: string };
     response: ArrayBuffer;
-  };
-  "POST /api/v1/sandbox/purge": {
-    response: PurgeSandboxResponse;
-  };
-  "GET /api/v1/sandbox/status": {
-    response: SandboxStatusResponse;
   };
 }
